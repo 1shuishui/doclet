@@ -1,0 +1,5 @@
+import {
+  "1shuishui/doclet" @lib,
+}
+
+pkgtype(kind: "executable")

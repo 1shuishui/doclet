@@ -1,0 +1,6 @@
+import {
+  "1shuishui/doclet" @lib,
+  "moonbitlang/core/env",
+}
+
+pkgtype(kind: "executable")
