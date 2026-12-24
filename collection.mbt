@@ -1,0 +1,426 @@
+///|
+/// Collection: CRUD, single-field and compound indexes, and the
+/// query planner.
+///
+/// Indexes keep entries sorted by key tuple; compound indexes
+/// follow the leftmost-prefix rule. The planner picks an index
+/// when the filter constrains a leftmost prefix with equality
+/// (optionally followed by one range field), otherwise it falls
+/// back to COLLSCAN. explain() reports the chosen plan with
+/// keys/docs examined counters, MongoDB-style.
+
+///|
+/// One index entry: key tuple + document position.
+priv struct IndexEntry {
+  keys : Array[Value]
+  doc_index : Int32
+}
+
+///|
+/// A named index over one or more field paths.
+priv struct Index {
+  name : String
+  fields : Array[String]
+  mut entries : Array[IndexEntry]
+}
+
+///|
+/// A collection of documents with its indexes.
+pub struct Collection {
+  name : String
+  mut docs : Array[Value]
+  mut indexes : Array[Index]
+  mut next_id : Int32
+}
+
+///|
+/// Create an empty collection.
+pub fn new_collection(name : String) -> Collection {
+  { name, docs: [], indexes: [], next_id: 1, }
+}
+
+///|
+/// Number of documents.
+pub fn Collection::count(self : Collection) -> Int32 {
+  self.docs.length()
+}
+
+///|
+/// Insert a document; assigns an auto _id when missing. Returns
+/// the stored document.
+pub fn Collection::insert_one(self : Collection, document : Value) -> Value {
+  let stored = match document.get_field("_id") {
+    Some(_) => document
+    None => {
+      let with_id = document.set_path("_id", Int(self.next_id))
+      self.next_id = self.next_id + 1
+      with_id
+    }
+  }
+  self.docs.push(stored)
+  let position = self.docs.length() - 1
+  for index in self.indexes {
+    index_add(index, stored, position)
+  }
+  stored
+}
+
+///|
+/// Insert many documents; returns how many were inserted.
+pub fn Collection::insert_many(
+  self : Collection,
+  documents : Array[Value],
+) -> Int32 {
+  for document in documents {
+    let _ = self.insert_one(document)
+  }
+  documents.length()
+}
+
+///|
+/// Create an index over the given field paths (one field =
+/// single-field index, several = compound). Returns the index
+/// name, e.g. "age_1" or "city_1_age_1".
+pub fn Collection::create_index(
+  self : Collection,
+  fields : Array[String],
+) -> String {
+  let mut name = ""
+  for i = 0; i < fields.length(); i = i + 1 {
+    if i > 0 {
+      name = name + "_"
+    }
+    name = name + fields[i] + "_1"
+  }
+  let index : Index = { name, fields: fields.copy(), entries: [], }
+  for i = 0; i < self.docs.length(); i = i + 1 {
+    index_add(index, self.docs[i], i)
+  }
+  self.indexes.push(index)
+  name
+}
+
+///|
+/// Names of existing indexes.
+pub fn Collection::index_names(self : Collection) -> Array[String] {
+  let names : Array[String] = []
+  for index in self.indexes {
+    names.push(index.name)
+  }
+  names
+}
+
+///|
+fn index_keys(index : Index, document : Value) -> Array[Value] {
+  let keys : Array[Value] = []
+  for field in index.fields {
+    match document.get_path(field) {
+      Some(v) => keys.push(v)
+      None => keys.push(Null)
+    }
+  }
+  keys
+}
+
+///|
+fn compare_key_tuples(a : Array[Value], b : Array[Value]) -> Int32 {
+  let mut result = 0
+  let mut i = 0
+  while result == 0 && i < a.length() && i < b.length() {
+    result = compare_values(a[i], b[i])
+    i = i + 1
+  }
+  result
+}
+
+///|
+fn index_add(index : Index, document : Value, position : Int32) -> Unit {
+  let entry : IndexEntry = {
+    keys: index_keys(index, document),
+    doc_index: position,
+  }
+  // insertion into sorted position (stable for equal keys)
+  let mut at = index.entries.length()
+  let mut i = 0
+  let mut placed = false
+  while i < index.entries.length() && !placed {
+    if compare_key_tuples(entry.keys, index.entries[i].keys) < 0 {
+      at = i
+      placed = true
+    }
+    i = i + 1
+  }
+  let next : Array[IndexEntry] = []
+  for j = 0; j < index.entries.length(); j = j + 1 {
+    if j == at {
+      next.push(entry)
+    }
+    next.push(index.entries[j])
+  }
+  if at == index.entries.length() {
+    next.push(entry)
+  }
+  index.entries = next
+}
+
+///|
+fn rebuild_indexes(self : Collection) -> Unit {
+  for index in self.indexes {
+    index.entries = []
+    for i = 0; i < self.docs.length(); i = i + 1 {
+      index_add(index, self.docs[i], i)
+    }
+  }
+}
+
+///|
+/// Find all documents matching a filter (planner-accelerated).
+pub fn Collection::find(self : Collection, filter : Value) -> Array[Value] {
+  self.explain(filter).results
+}
+
+///|
+/// First matching document, if any.
+pub fn Collection::find_one(self : Collection, filter : Value) -> Value? {
+  let found = self.find(filter)
+  if found.length() > 0 {
+    Some(found[0])
+  } else {
+    None
+  }
+}
+
+///|
+/// Count matching documents.
+pub fn Collection::count_documents(self : Collection, filter : Value) -> Int32 {
+  self.find(filter).length()
+}
+
+///|
+/// Update the first matching document; returns 1 if updated.
+pub fn Collection::update_one(
+  self : Collection,
+  filter : Value,
+  update : Value,
+) -> Int32 {
+  let mut updated = 0
+  let mut i = 0
+  while i < self.docs.length() && updated == 0 {
+    if matches(self.docs[i], filter) {
+      self.docs[i] = apply_update(self.docs[i], update)
+      updated = 1
+    }
+    i = i + 1
+  }
+  if updated == 1 {
+    rebuild_indexes(self)
+  }
+  updated
+}
+
+///|
+/// Update all matching documents; returns how many.
+pub fn Collection::update_many(
+  self : Collection,
+  filter : Value,
+  update : Value,
+) -> Int32 {
+  let mut updated = 0
+  for i = 0; i < self.docs.length(); i = i + 1 {
+    if matches(self.docs[i], filter) {
+      self.docs[i] = apply_update(self.docs[i], update)
+      updated = updated + 1
+    }
+  }
+  if updated > 0 {
+    rebuild_indexes(self)
+  }
+  updated
+}
+
+///|
+/// Delete all matching documents; returns how many.
+pub fn Collection::delete_many(self : Collection, filter : Value) -> Int32 {
+  let kept : Array[Value] = []
+  let mut removed = 0
+  for document in self.docs {
+    if matches(document, filter) {
+      removed = removed + 1
+    } else {
+      kept.push(document)
+    }
+  }
+  self.docs = kept
+  if removed > 0 {
+    rebuild_indexes(self)
+  }
+  removed
+}
+
+///|
+/// Query plan report, MongoDB explain() style.
+pub(all) struct Explain {
+  stage : String // "COLLSCAN" or "IXSCAN"
+  index_name : String // "" for COLLSCAN
+  keys_examined : Int32
+  docs_examined : Int32
+  n_returned : Int32
+  results : Array[Value]
+}
+
+///|
+/// Render an explain report as JSON.
+pub fn Explain::to_json(self : Explain) -> String {
+  let report = Doc([
+    ("stage", Str(self.stage)),
+    ("indexName", Str(self.index_name)),
+    ("keysExamined", Int(self.keys_examined)),
+    ("docsExamined", Int(self.docs_examined)),
+    ("nReturned", Int(self.n_returned)),
+  ])
+  report.to_json()
+}
+
+///|
+/// A usable index prefix extracted from a filter: equality values
+/// for leading fields, plus an optional range on the next field.
+priv struct IndexProbe {
+  index : Index
+  equalities : Array[Value]
+  range_op : String // "" when absent
+  range_value : Value
+}
+
+///|
+fn probe_index(index : Index, filter : Value) -> IndexProbe? {
+  let equalities : Array[Value] = []
+  let mut range_op = ""
+  let mut range_value = Null
+  let mut i = 0
+  let mut stopped = false
+  while i < index.fields.length() && !stopped {
+    match filter.get_field(index.fields[i]) {
+      None => stopped = true
+      Some(condition) =>
+        if is_operator_doc(condition) {
+          match condition.get_field("$eq") {
+            Some(v) => equalities.push(v)
+            None => {
+              // first range operator wins, then stop (prefix rule)
+              let ops = ["$gt", "$gte", "$lt", "$lte"]
+              let mut found = false
+              for op in ops {
+                if !found {
+                  match condition.get_field(op) {
+                    Some(v) => {
+                      range_op = op
+                      range_value = v
+                      found = true
+                    }
+                    None => ()
+                  }
+                }
+              }
+              stopped = true
+            }
+          }
+        } else {
+          equalities.push(condition)
+        }
+    }
+    i = i + 1
+  }
+  if equalities.length() == 0 && range_op == "" {
+    None
+  } else {
+    Some({ index, equalities, range_op, range_value, })
+  }
+}
+
+///|
+fn probe_matches_entry(probe : IndexProbe, entry : IndexEntry) -> Bool {
+  let mut ok = true
+  for i = 0; i < probe.equalities.length(); i = i + 1 {
+    if !values_equal(entry.keys[i], probe.equalities[i]) {
+      ok = false
+    }
+  }
+  if ok && probe.range_op != "" {
+    let at = probe.equalities.length()
+    if at < entry.keys.length() {
+      let cmp = compare_values(entry.keys[at], probe.range_value)
+      ok = if probe.range_op == "$gt" {
+        cmp > 0
+      } else if probe.range_op == "$gte" {
+        cmp >= 0
+      } else if probe.range_op == "$lt" {
+        cmp < 0
+      } else {
+        cmp <= 0
+      }
+    }
+  }
+  ok
+}
+
+///|
+/// Run a query and report the plan. The planner prefers the index
+/// with the longest usable leftmost prefix.
+pub fn Collection::explain(self : Collection, filter : Value) -> Explain {
+  let mut best : IndexProbe? = None
+  let mut best_score = 0
+  for index in self.indexes {
+    match probe_index(index, filter) {
+      Some(probe) => {
+        let score = probe.equalities.length() * 2 +
+          (if probe.range_op == "" { 0 } else { 1 })
+        if score > best_score {
+          best_score = score
+          best = Some(probe)
+        }
+      }
+      None => ()
+    }
+  }
+  match best {
+    None => {
+      let results : Array[Value] = []
+      for document in self.docs {
+        if matches(document, filter) {
+          results.push(document)
+        }
+      }
+      {
+        stage: "COLLSCAN",
+        index_name: "",
+        keys_examined: 0,
+        docs_examined: self.docs.length(),
+        n_returned: results.length(),
+        results,
+      }
+    }
+    Some(probe) => {
+      let results : Array[Value] = []
+      let mut keys_examined = 0
+      let mut docs_examined = 0
+      for entry in probe.index.entries {
+        keys_examined = keys_examined + 1
+        if probe_matches_entry(probe, entry) {
+          docs_examined = docs_examined + 1
+          let document = self.docs[entry.doc_index]
+          if matches(document, filter) {
+            results.push(document)
+          }
+        }
+      }
+      {
+        stage: "IXSCAN",
+        index_name: probe.index.name,
+        keys_examined,
+        docs_examined,
+        n_returned: results.length(),
+        results,
+      }
+    }
+  }
+}
