@@ -11,14 +11,14 @@
 
 ///|
 /// One index entry: key tuple + document position.
-priv struct IndexEntry {
+pub struct IndexEntry {
   keys : Array[Value]
   doc_index : Int32
 }
 
 ///|
 /// A named index over one or more field paths.
-priv struct Index {
+pub struct Index {
   name : String
   fields : Array[String]
   mut entries : Array[IndexEntry]
@@ -29,7 +29,7 @@ priv struct Index {
 pub struct Collection {
   name : String
   mut docs : Array[Value]
-  mut indexes : Array[Index]
+  indexes : Array[Index]
   mut next_id : Int32
 }
 
@@ -284,7 +284,7 @@ pub fn Explain::to_json(self : Explain) -> String {
 ///|
 /// A usable index prefix extracted from a filter: equality values
 /// for leading fields, plus an optional range on the next field.
-priv struct IndexProbe {
+pub struct IndexProbe {
   index : Index
   equalities : Array[Value]
   range_op : String // "" when absent

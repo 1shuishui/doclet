@@ -1,0 +1,106 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "1shuishui/doclet"
+
+// Values
+pub fn apply_update(Value, Value) -> Value
+
+pub fn compare_values(Value, Value) -> Int32
+
+pub fn doc(Array[(String, Value)]) -> Value
+
+pub fn[S : Storage] load_from(S, String) -> Collection?
+
+pub fn matches(Value, Value) -> Bool
+
+pub fn new_collection(String) -> Collection
+
+pub fn new_memory_storage() -> MemoryStorage
+
+pub fn parse_json(String) -> Value?
+
+pub fn restore_collection(String) -> Collection?
+
+pub fn split_path(String) -> Array[String]
+
+pub fn values_equal(Value, Value) -> Bool
+
+// Errors
+
+// Types and methods
+pub struct Collection {
+  name : String
+  mut docs : Array[Value]
+  indexes : Array[Index]
+  mut next_id : Int32
+}
+pub fn Collection::count(Self) -> Int32
+pub fn Collection::count_documents(Self, Value) -> Int32
+pub fn Collection::create_index(Self, Array[String]) -> String
+pub fn Collection::delete_many(Self, Value) -> Int32
+pub fn Collection::explain(Self, Value) -> Explain
+pub fn Collection::find(Self, Value) -> Array[Value]
+pub fn Collection::find_one(Self, Value) -> Value?
+pub fn Collection::index_names(Self) -> Array[String]
+pub fn Collection::insert_many(Self, Array[Value]) -> Int32
+pub fn Collection::insert_one(Self, Value) -> Value
+pub fn[S : Storage] Collection::save_to(Self, S) -> Unit
+pub fn Collection::snapshot(Self) -> String
+pub fn Collection::update_many(Self, Value, Value) -> Int32
+pub fn Collection::update_one(Self, Value, Value) -> Int32
+
+pub(all) struct Explain {
+  stage : String
+  index_name : String
+  keys_examined : Int32
+  docs_examined : Int32
+  n_returned : Int32
+  results : Array[Value]
+}
+pub fn Explain::to_json(Self) -> String
+
+pub struct Index {
+  name : String
+  fields : Array[String]
+  mut entries : Array[IndexEntry]
+}
+
+pub struct IndexEntry {
+  keys : Array[Value]
+  doc_index : Int32
+}
+
+pub struct IndexProbe {
+  index : Index
+  equalities : Array[Value]
+  range_op : String
+  range_value : Value
+}
+
+pub struct MemoryStorage {
+  entries : Array[(String, String)]
+}
+pub impl Storage for MemoryStorage
+
+pub(all) enum Value {
+  Null
+  Bool(Bool)
+  Int(Int32)
+  Double(Double)
+  Str(String)
+  Arr(Array[Value])
+  Doc(Array[(String, Value)])
+}
+pub fn Value::as_double(Self) -> Double?
+pub fn Value::get_field(Self, String) -> Self?
+pub fn Value::get_path(Self, String) -> Self?
+pub fn Value::set_path(Self, String, Self) -> Self
+pub fn Value::to_json(Self) -> String
+pub fn Value::unset_path(Self, String) -> Self
+
+// Type aliases
+
+// Traits
+pub trait Storage {
+  fn save(Self, String, String) -> Unit
+  fn load(Self, String) -> String?
+}

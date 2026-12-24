@@ -16,7 +16,7 @@ pub trait Storage {
 ///|
 /// In-memory Storage implementation (tests, demos, ephemeral use).
 pub struct MemoryStorage {
-  mut entries : Array[(String, String)]
+  entries : Array[(String, String)]
 }
 
 ///|

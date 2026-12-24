@@ -8,7 +8,14 @@ repository = "https://github.com/1shuishui/doclet"
 
 license = "MIT"
 
-keywords = [ "document-database", "embedded", "mql", "mongodb", "index", "query-planner" ]
+keywords = [
+  "document-database",
+  "embedded",
+  "mql",
+  "mongodb",
+  "index",
+  "query-planner",
+]
 
 preferred_target = "wasm"
 
