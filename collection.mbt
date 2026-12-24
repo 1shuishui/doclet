@@ -580,3 +580,38 @@ pub fn Collection::create_unique_index(
   }
   name
 }
+
+///|
+/// Update the first match, or insert a new document built from
+/// the filter's equality fields with the update applied
+/// (MongoDB upsert semantics, simplified). Returns "updated",
+/// "inserted", or "conflict" when a unique index rejects the
+/// insert.
+pub fn Collection::upsert(
+  self : Collection,
+  filter : Value,
+  update : Value,
+) -> String {
+  if self.update_one(filter, update) == 1 {
+    return "updated"
+  }
+  let mut seed = Doc([])
+  match filter {
+    Doc(conditions) =>
+      for pair in conditions {
+        let chars = pair.0.to_array()
+        if chars.length() > 0 && chars[0] != '$' {
+          match pair.1 {
+            Doc(_) => ()
+            _ => seed = seed.set_path(pair.0, pair.1)
+          }
+        }
+      }
+    _ => ()
+  }
+  let document = apply_update(seed, update)
+  match self.try_insert_one(document) {
+    Some(_) => "inserted"
+    None => "conflict"
+  }
+}

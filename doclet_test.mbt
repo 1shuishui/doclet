@@ -314,3 +314,23 @@ test "unique index conflict detection" {
   let dup_id = @doclet.parse_json("{\"_id\":1,\"name\":\"Ed\"}").unwrap()
   debug_inspect(users.try_insert_one(dup_id) is None, content="true")
 }
+
+///|
+test "upsert inserts then updates" {
+  let users = sample_users()
+  let filter = @doclet.parse_json("{\"name\":\"Di\"}").unwrap()
+  let update = @doclet.parse_json(
+    "{\"$set\":{\"city\":\"Paris\"},\"$inc\":{\"visits\":1}}",
+  ).unwrap()
+  debug_inspect(users.upsert(filter, update), content="\"inserted\"")
+  debug_inspect(users.count(), content="4")
+  let di = users.find_one(filter).unwrap()
+  debug_inspect(
+    di.get_field("city").unwrap().to_json(),
+    content="\"\\\"Paris\\\"\"",
+  )
+  debug_inspect(users.upsert(filter, update), content="\"updated\"")
+  debug_inspect(users.count(), content="4")
+  let di2 = users.find_one(filter).unwrap()
+  debug_inspect(di2.get_field("visits").unwrap().to_json(), content="\"2\"")
+}
