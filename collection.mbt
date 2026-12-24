@@ -21,6 +21,7 @@ pub struct IndexEntry {
 pub struct Index {
   name : String
   fields : Array[String]
+  unique : Bool
   mut entries : Array[IndexEntry]
 }
 
@@ -47,8 +48,22 @@ pub fn Collection::count(self : Collection) -> Int32 {
 
 ///|
 /// Insert a document; assigns an auto _id when missing. Returns
-/// the stored document.
+/// the stored document, or Null when a unique index (or _id)
+/// conflict rejects it. Use try_insert_one to distinguish.
 pub fn Collection::insert_one(self : Collection, document : Value) -> Value {
+  match self.try_insert_one(document) {
+    Some(stored) => stored
+    None => Null
+  }
+}
+
+///|
+/// Insert if no unique index / _id conflict; None on conflict
+/// (nothing is stored).
+pub fn Collection::try_insert_one(
+  self : Collection,
+  document : Value,
+) -> Value? {
   let stored = match document.get_field("_id") {
     Some(_) => document
     None => {
@@ -57,12 +72,45 @@ pub fn Collection::insert_one(self : Collection, document : Value) -> Value {
       with_id
     }
   }
+  if self.unique_conflict(stored, -1) {
+    return None
+  }
   self.docs.push(stored)
   let position = self.docs.length() - 1
   for index in self.indexes {
     index_add(index, stored, position)
   }
-  stored
+  Some(stored)
+}
+
+///|
+/// Would storing this document violate a unique index or _id?
+/// except_position skips one existing document (for updates).
+pub fn Collection::unique_conflict(
+  self : Collection,
+  document : Value,
+  except_position : Int32,
+) -> Bool {
+  let id = document.get_field("_id")
+  for i = 0; i < self.docs.length(); i = i + 1 {
+    if i != except_position {
+      match (id, self.docs[i].get_field("_id")) {
+        (Some(a), Some(b)) => if values_equal(a, b) { return true }
+        _ => ()
+      }
+      for index in self.indexes {
+        if index.unique &&
+          compare_key_tuples(
+            index_keys(index, document),
+            index_keys(index, self.docs[i]),
+          ) ==
+          0 {
+          return true
+        }
+      }
+    }
+  }
+  false
 }
 
 ///|
@@ -92,7 +140,12 @@ pub fn Collection::create_index(
     }
     name = name + fields[i] + "_1"
   }
-  let index : Index = { name, fields: fields.copy(), entries: [], }
+  let index : Index = {
+    name,
+    fields: fields.copy(),
+    unique: false,
+    entries: [],
+  }
   for i = 0; i < self.docs.length(); i = i + 1 {
     index_add(index, self.docs[i], i)
   }
@@ -484,4 +537,46 @@ pub fn Collection::find_with_options(
     }
   }
   out
+}
+
+///|
+/// Create a unique index. Returns the index name, or "" without
+/// creating anything when existing documents already violate
+/// uniqueness. Later inserts violating it are rejected
+/// (try_insert_one returns None, insert_one returns Null).
+pub fn Collection::create_unique_index(
+  self : Collection,
+  fields : Array[String],
+) -> String {
+  let probe : Index = {
+    name: "",
+    fields: fields.copy(),
+    unique: true,
+    entries: [],
+  }
+  for i = 0; i < self.docs.length(); i = i + 1 {
+    for j = i + 1; j < self.docs.length(); j = j + 1 {
+      if compare_key_tuples(
+          index_keys(probe, self.docs[i]),
+          index_keys(probe, self.docs[j]),
+        ) ==
+        0 {
+        return ""
+      }
+    }
+  }
+  let name = self.create_index(fields)
+  for index in self.indexes {
+    if index.name == name {
+      // Index is a struct with a mut field; rebuild with unique set
+      let at = self.indexes.length() - 1
+      self.indexes[at] = {
+        name: index.name,
+        fields: index.fields,
+        unique: true,
+        entries: index.entries,
+      }
+    }
+  }
+  name
 }

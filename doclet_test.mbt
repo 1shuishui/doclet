@@ -293,3 +293,24 @@ test "find sort skip limit" {
   let has_address = @doclet.parse_json("{\"address\":{\"$exists\":true}}").unwrap()
   debug_inspect(users.count_documents(has_address), content="2")
 }
+
+///|
+test "unique index conflict detection" {
+  let users = sample_users()
+  // city has duplicates already: unique index refused
+  debug_inspect(users.create_unique_index(["city"]), content="\"\"")
+  debug_inspect(users.create_unique_index(["name"]), content="\"name_1\"")
+  let dup = @doclet.parse_json(
+    "{\"name\":\"Ada\",\"age\":20,\"city\":\"Paris\"}",
+  ).unwrap()
+  debug_inspect(users.try_insert_one(dup) is None, content="true")
+  debug_inspect(users.count(), content="3")
+  let fresh = @doclet.parse_json(
+    "{\"name\":\"Di\",\"age\":22,\"city\":\"Paris\"}",
+  ).unwrap()
+  debug_inspect(users.try_insert_one(fresh) is Some(_), content="true")
+  debug_inspect(users.count(), content="4")
+  // duplicate _id also rejected
+  let dup_id = @doclet.parse_json("{\"_id\":1,\"name\":\"Ed\"}").unwrap()
+  debug_inspect(users.try_insert_one(dup_id) is None, content="true")
+}

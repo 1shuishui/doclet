@@ -59,7 +59,13 @@ pub fn Collection::snapshot(self : Collection) -> String {
     for field in index.fields {
       fields.push(Str(field))
     }
-    index_defs.push(Doc([("name", Str(index.name)), ("fields", Arr(fields))]))
+    index_defs.push(
+      Doc([
+        ("name", Str(index.name)),
+        ("fields", Arr(fields)),
+        ("unique", Bool(index.unique)),
+      ]),
+    )
   }
   Doc([
     ("name", Str(self.name)),
@@ -103,7 +109,11 @@ pub fn restore_collection(snapshot : String) -> Collection? {
                   }
                 }
                 if fields.length() > 0 {
-                  let _ = collection.create_index(fields)
+                  match def.get_field("unique") {
+                    Some(Bool(true)) =>
+                      ignore(collection.create_unique_index(fields))
+                    _ => ignore(collection.create_index(fields))
+                  }
                 }
               }
               _ => ()
