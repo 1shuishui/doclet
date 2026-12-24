@@ -39,4 +39,35 @@ fn main {
     @lib.parse_json("{\"kind\":\"error\",\"ms\":{\"$gte\":200}}").unwrap(),
   )
   println("slow errors: \{slow_errors}")
+  scenario4()
+}
+
+///|
+/// Scenario 4 is appended in main2 below via run_scenario4.
+fn scenario4() -> Unit {
+  // Embedded analytics: unique keys, upsert, group aggregation
+  let metrics = @lib.new_collection("metrics")
+  let _ = metrics.create_unique_index(["day", "route"])
+  let _ = metrics.upsert(
+    @lib.parse_json("{\"day\":\"2026-12-24\",\"route\":\"/home\"}").unwrap(),
+    @lib.parse_json("{\"$inc\":{\"hits\":1}}").unwrap(),
+  )
+  let _ = metrics.upsert(
+    @lib.parse_json("{\"day\":\"2026-12-24\",\"route\":\"/home\"}").unwrap(),
+    @lib.parse_json("{\"$inc\":{\"hits\":1}}").unwrap(),
+  )
+  let _ = metrics.upsert(
+    @lib.parse_json("{\"day\":\"2026-12-24\",\"route\":\"/api\"}").unwrap(),
+    @lib.parse_json("{\"$set\":{\"hits\":5}}").unwrap(),
+  )
+  for group in metrics.aggregate_group("day", "hits") {
+    println("daily hits: \{group.to_json()}")
+  }
+  let top = metrics.find_with_options(@lib.Doc([]), {
+    sort_field: "hits",
+    sort_desc: true,
+    skip: 0,
+    limit: 1,
+  })
+  println("top route: \{top[0].to_json()}")
 }

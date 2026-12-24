@@ -21,13 +21,18 @@ container.
 
 - Document model: `Null / Bool / Int / Double / Str / Arr / Doc`,
   insertion-ordered fields, cross-type total ordering
-- CRUD with auto `_id`
+- CRUD with auto `_id`: insert/try_insert, find with
+  sort/skip/limit options, count, update, upsert, delete
 - MQL subset: implicit AND, `$and/$or/$nor`,
-  `$eq/$ne/$gt/$gte/$lt/$lte/$in/$nin/$exists`, dotted paths,
+  `$eq/$ne/$gt/$gte/$lt/$lte/$in/$nin/$exists/$elemMatch`,
+  dotted paths,
   array semantics
 - Update operators: `$set/$unset/$inc/$push/$pull`, replacement
   updates keep `_id`
-- Single-field and compound indexes (leftmost-prefix rule)
+- Single-field and compound indexes (leftmost-prefix rule);
+  unique indexes with conflict detection, persisted in snapshots
+- Minimal aggregation: `aggregate_group(field, value_field)`
+  returns count/sum/avg per group
 - Planner: IXSCAN for leftmost-prefix equality plus optional
   trailing range, COLLSCAN otherwise; `explain()` reports stage,
   indexName, keysExamined, docsExamined, nReturned
@@ -46,10 +51,10 @@ moon test
 
 ## Roadmap
 
-- Aggregation subset ($match/$group/$sort/$limit)
-- Unique and sparse indexes
+- Full aggregation pipeline ($match/$group/$sort/$limit)
+- Sparse indexes
 - WAL-based incremental persistence, multi-collection Database
-- sort/skip/limit and projection
+- Projection
 
 ## License
 
