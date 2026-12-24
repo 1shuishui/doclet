@@ -334,3 +334,46 @@ test "upsert inserts then updates" {
   let di2 = users.find_one(filter).unwrap()
   debug_inspect(di2.get_field("visits").unwrap().to_json(), content="\"2\"")
 }
+
+///|
+test "aggregate group by count sum avg" {
+  let users = sample_users()
+  let groups = users.aggregate_group("city", "age")
+  debug_inspect(groups.length(), content="2")
+  // sorted by group key in the value total order
+  // (MoonBit string order: shorter first, then lexicographic)
+  debug_inspect(
+    groups[0].get_field("_id").unwrap().to_json(),
+    content="\"\\\"London\\\"\"",
+  )
+  debug_inspect(
+    groups[0].get_field("count").unwrap().to_json(),
+    content="\"1\"",
+  )
+  debug_inspect(
+    groups[1].get_field("_id").unwrap().to_json(),
+    content="\"\\\"Beijing\\\"\"",
+  )
+  debug_inspect(
+    groups[1].get_field("count").unwrap().to_json(),
+    content="\"2\"",
+  )
+  debug_inspect(groups[1].get_field("sum").unwrap().to_json(), content="\"69\"")
+  debug_inspect(
+    groups[1].get_field("avg").unwrap().to_json(),
+    content="\"34.5\"",
+  )
+  let counts_only = users.aggregate_group("city", "")
+  debug_inspect(counts_only[0].get_field("sum") is None, content="true")
+}
+
+///|
+test "unique index survives snapshot" {
+  let users = sample_users()
+  let _ = users.create_unique_index(["name"])
+  let storage = @doclet.new_memory_storage()
+  users.save_to(storage)
+  let restored = @doclet.load_from(storage, "users").unwrap()
+  let dup = @doclet.parse_json("{\"name\":\"Ada\"}").unwrap()
+  debug_inspect(restored.try_insert_one(dup) is None, content="true")
+}

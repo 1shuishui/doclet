@@ -615,3 +615,85 @@ pub fn Collection::upsert(
     None => "conflict"
   }
 }
+
+///|
+/// Minimal aggregation: group documents by a field path and
+/// compute count, plus sum/avg of a numeric field when
+/// value_field is non-empty. Returns one document per group,
+/// {_id: <key>, count: n, sum: s, avg: a}, sorted by group key
+/// in the cross-type total order. Missing group field groups
+/// under Null; non-numeric values count but do not add to sum.
+pub fn Collection::aggregate_group(
+  self : Collection,
+  group_field : String,
+  value_field : String,
+) -> Array[Value] {
+  let keys : Array[Value] = []
+  let counts : Array[Int32] = []
+  let sums : Array[Double] = []
+  let numeric_counts : Array[Int32] = []
+  for document in self.docs {
+    let key = match document.get_path(group_field) {
+      Some(v) => v
+      None => Null
+    }
+    let mut at = -1
+    for i = 0; i < keys.length(); i = i + 1 {
+      if values_equal(keys[i], key) {
+        at = i
+      }
+    }
+    if at < 0 {
+      keys.push(key)
+      counts.push(0)
+      sums.push(0.0)
+      numeric_counts.push(0)
+      at = keys.length() - 1
+    }
+    counts[at] = counts[at] + 1
+    if value_field.length() > 0 {
+      match document.get_path(value_field) {
+        Some(v) =>
+          match v.as_double() {
+            Some(d) => {
+              sums[at] = sums[at] + d
+              numeric_counts[at] = numeric_counts[at] + 1
+            }
+            None => ()
+          }
+        None => ()
+      }
+    }
+  }
+  let order : Array[Int32] = []
+  for i = 0; i < keys.length(); i = i + 1 {
+    order.push(i)
+  }
+  for i = 1; i < order.length(); i = i + 1 {
+    let mut j = i
+    while j > 0 && compare_values(keys[order[j]], keys[order[j - 1]]) < 0 {
+      let tmp = order[j]
+      order[j] = order[j - 1]
+      order[j - 1] = tmp
+      j = j - 1
+    }
+  }
+  let out : Array[Value] = []
+  for idx in order {
+    let fields : Array[(String, Value)] = [
+      ("_id", keys[idx]),
+      ("count", Int(counts[idx])),
+    ]
+    if value_field.length() > 0 {
+      fields.push(("sum", Double(sums[idx])))
+      let avg = if numeric_counts[idx] > 0 {
+        sums[idx] / numeric_counts[idx].to_double()
+      } else {
+        0.0
+      }
+      fields.push(("avg", Double(avg)))
+    }
+    out.push(Doc(fields))
+  }
+  out
+}
