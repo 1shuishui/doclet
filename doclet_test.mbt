@@ -233,3 +233,31 @@ test "value ordering across types" {
     content="-1",
   )
 }
+
+///|
+test "elemMatch on array of documents and scalars" {
+  let orders = @doclet.new_collection("orders")
+  let _ = orders.insert_many([
+    @doclet.parse_json(
+      "{\"customer\":\"Ada\",\"items\":[{\"sku\":\"a\",\"qty\":1},{\"sku\":\"b\",\"qty\":5}]}",
+    ).unwrap(),
+    @doclet.parse_json(
+      "{\"customer\":\"Bo\",\"items\":[{\"sku\":\"b\",\"qty\":2}]}",
+    ).unwrap(),
+  ])
+  // same element must satisfy both sku and qty
+  let both = @doclet.parse_json(
+    "{\"items\":{\"$elemMatch\":{\"sku\":\"b\",\"qty\":{\"$gte\":3}}}}",
+  ).unwrap()
+  debug_inspect(orders.count_documents(both), content="1")
+  let scalar = @doclet.new_collection("scores")
+  let _ = scalar.insert_one(
+    @doclet.parse_json("{\"name\":\"Cy\",\"scores\":[70,95]}").unwrap(),
+  )
+  let high = @doclet.parse_json(
+    "{\"scores\":{\"$elemMatch\":{\"$gte\":90,\"$lt\":100}}}",
+  ).unwrap()
+  debug_inspect(scalar.count_documents(high), content="1")
+  let none = @doclet.parse_json("{\"scores\":{\"$elemMatch\":{\"$gt\":100}}}").unwrap()
+  debug_inspect(scalar.count_documents(none), content="0")
+}

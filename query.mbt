@@ -2,7 +2,7 @@
 /// MQL query subset matching.
 ///
 /// Supported: implicit AND of field conditions, $and/$or/$nor,
-/// $eq/$ne/$gt/$gte/$lt/$lte/$in/$nin/$exists, nested dotted
+/// $eq/$ne/$gt/$gte/$lt/$lte/$in/$nin/$exists/$elemMatch, nested dotted
 /// paths, and array semantics (a condition on an array field
 /// matches if any element matches; equality against an array
 /// matches the whole array or any element).
@@ -153,6 +153,30 @@ fn match_operator(actual : Value?, op : String, operand : Value) -> Bool {
     }
   } else if op == "$gt" || op == "$gte" || op == "$lt" || op == "$lte" {
     range_match(actual, op, operand)
+  } else if op == "$elemMatch" {
+    // one array element must satisfy the whole operand: an
+    // operator document applies to the element itself, a plain
+    // document matches element fields, anything else is equality
+    match actual {
+      Some(Arr(items)) => {
+        let mut ok = false
+        for item in items {
+          let hit = if is_operator_doc(operand) {
+            match_condition_value(Some(item), operand)
+          } else {
+            match operand {
+              Doc(_) => matches(item, operand)
+              _ => values_equal(item, operand)
+            }
+          }
+          if hit {
+            ok = true
+          }
+        }
+        ok
+      }
+      _ => false
+    }
   } else {
     false
   }
