@@ -424,3 +424,64 @@ pub fn Collection::explain(self : Collection, filter : Value) -> Explain {
     }
   }
 }
+
+///|
+/// Options for find_with_options: sort by one field path
+/// (ascending unless sort_desc), then skip, then limit
+/// (limit <= 0 means no limit). Empty sort_field keeps
+/// insertion/planner order.
+pub(all) struct FindOptions {
+  sort_field : String
+  sort_desc : Bool
+  skip : Int32
+  limit : Int32
+}
+
+///|
+pub fn default_find_options() -> FindOptions {
+  { sort_field: "", sort_desc: false, skip: 0, limit: 0, }
+}
+
+///|
+/// Find with sort/skip/limit applied after filtering. Sorting is
+/// stable and uses the cross-type total order; missing fields
+/// sort as Null.
+pub fn Collection::find_with_options(
+  self : Collection,
+  filter : Value,
+  options : FindOptions,
+) -> Array[Value] {
+  let results = self.find(filter)
+  if options.sort_field.length() > 0 {
+    for i = 1; i < results.length(); i = i + 1 {
+      let mut j = i
+      while j > 0 {
+        let a = match results[j].get_path(options.sort_field) {
+          Some(v) => v
+          None => Null
+        }
+        let b = match results[j - 1].get_path(options.sort_field) {
+          Some(v) => v
+          None => Null
+        }
+        let cmp = compare_values(a, b)
+        let swap = if options.sort_desc { cmp > 0 } else { cmp < 0 }
+        if swap {
+          let tmp = results[j]
+          results[j] = results[j - 1]
+          results[j - 1] = tmp
+          j = j - 1
+        } else {
+          j = 0
+        }
+      }
+    }
+  }
+  let out : Array[Value] = []
+  for i = 0; i < results.length(); i = i + 1 {
+    if i >= options.skip && (options.limit <= 0 || out.length() < options.limit) {
+      out.push(results[i])
+    }
+  }
+  out
+}

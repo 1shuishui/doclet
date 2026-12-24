@@ -261,3 +261,35 @@ test "elemMatch on array of documents and scalars" {
   let none = @doclet.parse_json("{\"scores\":{\"$elemMatch\":{\"$gt\":100}}}").unwrap()
   debug_inspect(scalar.count_documents(none), content="0")
 }
+
+///|
+test "find sort skip limit" {
+  let users = sample_users()
+  let by_age = users.find_with_options(@doclet.Doc([]), {
+    sort_field: "age",
+    sort_desc: false,
+    skip: 0,
+    limit: 0,
+  })
+  debug_inspect(
+    by_age[0].get_field("name").unwrap().to_json(),
+    content="\"\\\"Bo\\\"\"",
+  )
+  debug_inspect(
+    by_age[2].get_field("name").unwrap().to_json(),
+    content="\"\\\"Cy\\\"\"",
+  )
+  let page = users.find_with_options(
+    @doclet.Doc([("city", @doclet.Str("Beijing"))]),
+    { sort_field: "age", sort_desc: true, skip: 1, limit: 1, },
+  )
+  debug_inspect(page.length(), content="1")
+  debug_inspect(
+    page[0].get_field("name").unwrap().to_json(),
+    content="\"\\\"Bo\\\"\"",
+  )
+  // count / $exists already existed; pin them here
+  debug_inspect(users.count(), content="3")
+  let has_address = @doclet.parse_json("{\"address\":{\"$exists\":true}}").unwrap()
+  debug_inspect(users.count_documents(has_address), content="2")
+}
