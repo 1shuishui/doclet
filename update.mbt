@@ -60,12 +60,46 @@ fn apply_operator(document : Value, op : String, operand : Value) -> Value {
 }
 
 ///|
+/// Walk a dotted path for in-place writes without traversing arrays or
+/// overwriting non-document intermediates. Returns (writable, current_value).
+fn lookup_writable_path(document : Value, path : String) -> (Bool, Value?) {
+  let parts = split_path(path)
+  let last = parts.length() - 1
+  let mut cur = document
+  for i = 0; i < last; i = i + 1 {
+    match cur {
+      Doc(_) =>
+        match cur.get_field(parts[i]) {
+          None => return (true, None)
+          Some(Doc(_) as next) => cur = next
+          Some(_) => return (false, None)
+        }
+      _ => return (false, None)
+    }
+  }
+  match cur {
+    Doc(_) => (true, cur.get_field(parts[last]))
+    _ => (false, None)
+  }
+}
+
+///|
 fn inc_path(document : Value, path : String, delta : Value) -> Value {
-  let current = document.get_path(path)
+  let (writable, current) = lookup_writable_path(document, path)
+  if !writable {
+    return document
+  }
   match (current, delta) {
     (None, Int(d)) => document.set_path(path, Int(d))
     (None, Double(d)) => document.set_path(path, Double(d))
-    (Some(Int(c)), Int(d)) => document.set_path(path, Int(c + d))
+    (Some(Int(c)), Int(d)) => {
+      let sum = c.to_int64() + d.to_int64()
+      if sum >= -2147483648L && sum <= 2147483647L {
+        document.set_path(path, Int(sum.to_int()))
+      } else {
+        document.set_path(path, Double(c.to_double() + d.to_double()))
+      }
+    }
     (Some(a), b) =>
       match (a.as_double(), b.as_double()) {
         (Some(x), Some(y)) => document.set_path(path, Double(x + y))
@@ -77,7 +111,11 @@ fn inc_path(document : Value, path : String, delta : Value) -> Value {
 
 ///|
 fn push_path(document : Value, path : String, value : Value) -> Value {
-  match document.get_path(path) {
+  let (writable, current) = lookup_writable_path(document, path)
+  if !writable {
+    return document
+  }
+  match current {
     None => document.set_path(path, Arr([value]))
     Some(Arr(items)) => {
       let next = items.copy()
@@ -90,7 +128,11 @@ fn push_path(document : Value, path : String, value : Value) -> Value {
 
 ///|
 fn pull_path(document : Value, path : String, value : Value) -> Value {
-  match document.get_path(path) {
+  let (writable, current) = lookup_writable_path(document, path)
+  if !writable {
+    return document
+  }
+  match current {
     Some(Arr(items)) => {
       let kept : Array[Value] = []
       for item in items {

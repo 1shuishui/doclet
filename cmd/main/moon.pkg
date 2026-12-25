@@ -1,5 +1,6 @@
 import {
   "1shuishui/doclet" @lib,
+  "moonbitlang/core/bench",
   "moonbitlang/core/env",
 }
 

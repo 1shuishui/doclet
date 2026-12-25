@@ -1,1 +1,8 @@
+import {
+  "moonbitlang/core/hashset",
+  "moonbitlang/core/string",
+}
 
+import {
+  "moonbitlang/core/bench",
+} for "wbtest"

@@ -109,9 +109,10 @@ pub fn compare_values(a : Value, b : Value) -> Int32 {
         // both numeric
         let x = a.as_double().unwrap()
         let y = b.as_double().unwrap()
-        if x < y {
+        let cmp = x.total_compare(y)
+        if cmp < 0 {
           -1
-        } else if x > y {
+        } else if cmp > 0 {
           1
         } else {
           0
@@ -148,16 +149,16 @@ pub fn Value::get_field(self : Value, name : String) -> Value? {
 /// Split a dotted path "a.b.c" into segments.
 pub fn split_path(path : String) -> Array[String] {
   let parts : Array[String] = []
-  let mut current = ""
+  let current = StringBuilder::StringBuilder()
   for c in path.to_array() {
     if c == '.' {
-      parts.push(current)
-      current = ""
+      parts.push(current.to_string())
+      current.reset()
     } else {
-      current = current + c.to_string()
+      current.write_char(c)
     }
   }
-  parts.push(current)
+  parts.push(current.to_string())
   parts
 }
 
@@ -183,16 +184,27 @@ fn get_parts(v : Value, parts : Array[String], i : Int32) -> Value? {
         }
       Arr(items) => {
         let collected : Array[Value] = []
+        let mut saw_empty_arr = false
         for item in items {
           match get_parts(item, parts, i) {
+            Some(Arr(sub_items)) =>
+              if sub_items.length() == 0 {
+                saw_empty_arr = true
+              } else {
+                for s in sub_items {
+                  collected.push(s)
+                }
+              }
             Some(found) => collected.push(found)
             None => ()
           }
         }
-        if collected.length() == 0 {
-          None
-        } else {
+        if collected.length() > 0 {
           Some(Arr(collected))
+        } else if saw_empty_arr {
+          Some(Arr([]))
+        } else {
+          None
         }
       }
       _ => None
@@ -230,17 +242,22 @@ fn set_parts(
     }
     set_parts(existing, parts, i + 1, value)
   }
+  let out : Array[(String, Value)] = []
   let mut replaced = false
   for j = 0; j < fields.length(); j = j + 1 {
     if fields[j].0 == key {
-      fields[j] = (key, next)
-      replaced = true
+      if !replaced {
+        out.push((key, next))
+        replaced = true
+      }
+    } else {
+      out.push(fields[j])
     }
   }
   if !replaced {
-    fields.push((key, next))
+    out.push((key, next))
   }
-  Doc(fields)
+  Doc(out)
 }
 
 ///|

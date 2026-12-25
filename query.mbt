@@ -66,8 +66,13 @@ fn match_condition(document : Value, key : String, condition : Value) -> Bool {
       _ => false
     }
   } else {
-    let actual = document.get_path(key)
-    match_condition_value(actual, condition)
+    let chars = key.to_array()
+    if chars.length() > 0 && chars[0] == '$' {
+      false
+    } else {
+      let actual = document.get_path(key)
+      match_condition_value(actual, condition)
+    }
   }
 }
 
@@ -87,6 +92,36 @@ fn is_operator_doc(condition : Value) -> Bool {
           }
         }
         all_ops
+      }
+    _ => false
+  }
+}
+
+///|
+/// Is this a non-empty document whose keys are all value-level query operators?
+/// Logical document operators ($and/$or/$nor) return false.
+fn is_value_operator_doc(condition : Value) -> Bool {
+  match condition {
+    Doc(fields) =>
+      if fields.length() == 0 {
+        false
+      } else {
+        for pair in fields {
+          let k = pair.0
+          if k != "$eq" &&
+            k != "$ne" &&
+            k != "$gt" &&
+            k != "$gte" &&
+            k != "$lt" &&
+            k != "$lte" &&
+            k != "$in" &&
+            k != "$nin" &&
+            k != "$exists" &&
+            k != "$elemMatch" {
+            return false
+          }
+        }
+        true
       }
     _ => false
   }
@@ -154,14 +189,15 @@ fn match_operator(actual : Value?, op : String, operand : Value) -> Bool {
   } else if op == "$gt" || op == "$gte" || op == "$lt" || op == "$lte" {
     range_match(actual, op, operand)
   } else if op == "$elemMatch" {
-    // one array element must satisfy the whole operand: an
-    // operator document applies to the element itself, a plain
-    // document matches element fields, anything else is equality
+    // one array element must satisfy the whole operand: a
+    // value-operator document applies to the element itself,
+    // a document (including $and/$or/$nor) matches the element
+    // as a document, anything else is equality
     match actual {
       Some(Arr(items)) => {
         let mut ok = false
         for item in items {
-          let hit = if is_operator_doc(operand) {
+          let hit = if is_value_operator_doc(operand) {
             match_condition_value(Some(item), operand)
           } else {
             match operand {

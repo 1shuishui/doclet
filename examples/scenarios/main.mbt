@@ -1,51 +1,118 @@
 ///|
-/// Scenario examples: embedded app state, offline-first cache,
-/// and test fixtures without a database server.
+/// Scenario examples aligned with Doclet / MoonDocDB use cases:
+/// 1. AI Agent local state store (sessions, preferences, tool calls)
+/// 2. Offline browser notes/todo data layer (tags, $in, $elemMatch)
+/// 3. Lightweight tool tasks with WAL incremental logging & recovery
+/// 4. Embedded analytics (unique index, upsert, group aggregation)
 
 ///|
 fn main {
-  // Scenario 1: embedded app state (todo app, no server)
-  let todos = @lib.new_collection("todos")
-  let _ = todos.create_index(["done", "priority"])
-  let _ = todos.insert_many([
-    @lib.parse_json("{\"title\":\"ship doclet\",\"done\":false,\"priority\":1}").unwrap(),
-    @lib.parse_json("{\"title\":\"write docs\",\"done\":false,\"priority\":2}").unwrap(),
-    @lib.parse_json("{\"title\":\"old task\",\"done\":true,\"priority\":3}").unwrap(),
-  ])
-  let open = todos.find(@lib.parse_json("{\"done\":false}").unwrap())
-  println("open todos: \{open.length()}")
-
-  // Scenario 2: offline-first cache with snapshot persistence
-  let cache = @lib.new_collection("cache")
-  let _ = cache.insert_one(
-    @lib.parse_json("{\"key\":\"profile\",\"value\":{\"name\":\"Ada\"}}").unwrap(),
-  )
-  let storage = @lib.new_memory_storage()
-  cache.save_to(storage)
-  let restored = @lib.load_from(storage, "cache").unwrap()
-  println("restored cache docs: \{restored.count()}")
-
-  // Scenario 3: aggregation-style counting with MQL operators
-  let events = @lib.new_collection("events")
-  for i = 0; i < 50; i = i + 1 {
-    let _ = events.insert_one(
-      @lib.Doc([
-        ("kind", @lib.Str(if i % 5 == 0 { "error" } else { "ok" })),
-        ("ms", @lib.Int(i * 10)),
-      ]),
-    )
-  }
-  let slow_errors = events.count_documents(
-    @lib.parse_json("{\"kind\":\"error\",\"ms\":{\"$gte\":200}}").unwrap(),
-  )
-  println("slow errors: \{slow_errors}")
-  scenario4()
+  scenario1_ai_agent()
+  scenario2_offline_notes()
+  scenario3_tasks_wal()
+  scenario4_analytics()
 }
 
 ///|
-/// Scenario 4 is appended in main2 below via run_scenario4.
-fn scenario4() -> Unit {
-  // Embedded analytics: unique keys, upsert, group aggregation
+fn scenario1_ai_agent() -> Unit {
+  println("--- Scenario 1: AI Agent local state ---")
+  let sessions = @lib.new_collection("agent_sessions")
+  let _ = sessions.create_index(["user_id", "timestamp"])
+  let _ = sessions.insert_many([
+    @lib.parse_json(
+      "{\"user_id\":\"u1\",\"timestamp\":100,\"prefs\":{\"lang\":\"zh\"},\"tool_calls\":[\"search\"]}",
+    ).unwrap(),
+    @lib.parse_json(
+      "{\"user_id\":\"u1\",\"timestamp\":250,\"prefs\":{\"lang\":\"zh\"},\"tool_calls\":[\"code\"]}",
+    ).unwrap(),
+    @lib.parse_json(
+      "{\"user_id\":\"u2\",\"timestamp\":300,\"prefs\":{\"lang\":\"en\"},\"tool_calls\":[]}",
+    ).unwrap(),
+  ])
+  let recent_filter = @lib.parse_json(
+    "{\"user_id\":\"u1\",\"timestamp\":{\"$gte\":150,\"$lt\":300}}",
+  ).unwrap()
+  let plan = sessions.explain(recent_filter)
+  println("recent u1 sessions explain: \{plan.to_json()}")
+  let _ = sessions.update_one(
+    @lib.parse_json("{\"user_id\":\"u1\",\"timestamp\":250}").unwrap(),
+    @lib.parse_json(
+      "{\"$set\":{\"prefs.theme\":\"dark\"},\"$push\":{\"tool_calls\":\"shell\"}}",
+    ).unwrap(),
+  )
+  let latest = sessions
+    .find_one(
+      @lib.parse_json("{\"user_id\":\"u1\",\"timestamp\":250}").unwrap(),
+    )
+    .unwrap()
+  println("updated session: \{latest.to_json()}")
+}
+
+///|
+fn scenario2_offline_notes() -> Unit {
+  println("--- Scenario 2: Offline browser notes ---")
+  let notes = @lib.new_collection("notes")
+  let _ = notes.create_index(["tags"])
+  let _ = notes.create_index(["meta.created_at"])
+  let _ = notes.insert_many([
+    @lib.parse_json(
+      "{\"title\":\"ship doclet\",\"tags\":[\"db\",\"moonbit\"],\"meta\":{\"created_at\":10},\"checklist\":[{\"text\":\"binary search\",\"done\":true},{\"text\":\"wal\",\"done\":false}]}",
+    ).unwrap(),
+    @lib.parse_json(
+      "{\"title\":\"write docs\",\"tags\":[\"docs\"],\"meta\":{\"created_at\":20},\"checklist\":[{\"text\":\"readme\",\"done\":true}]}",
+    ).unwrap(),
+  ])
+  let tagged_plan = notes.explain(
+    @lib.parse_json("{\"tags\":{\"$in\":[\"moonbit\",\"wasm\"]}}").unwrap(),
+  )
+  println("notes $in tags explain: \{tagged_plan.to_json()}")
+  let unfinished = notes.count_documents(
+    @lib.parse_json("{\"checklist\":{\"$elemMatch\":{\"done\":false}}}").unwrap(),
+  )
+  println("notes with unfinished checklist items: \{unfinished}")
+  let storage = @lib.new_memory_storage()
+  notes.save_to(storage)
+  let restored = @lib.load_from(storage, "notes").unwrap()
+  println("restored notes: \{restored.count()}")
+}
+
+///|
+fn scenario3_tasks_wal() -> Unit {
+  println("--- Scenario 3: Tasks with WAL recovery ---")
+  let storage = @lib.new_memory_storage()
+  let wal = @lib.new_memory_wal_storage()
+  let tasks = @lib.new_collection("tasks")
+  let _ = tasks.log_create_index(wal, ["owner", "status"])
+  let _ = tasks.log_insert_one(
+    wal,
+    @lib.parse_json(
+      "{\"owner\":\"ada\",\"status\":\"open\",\"retries\":0,\"labels\":[\"p1\",\"backend\"]}",
+    ).unwrap(),
+  )
+  let _ = tasks.log_update_one(
+    wal,
+    @lib.parse_json("{\"owner\":\"ada\",\"status\":\"open\"}").unwrap(),
+    @lib.parse_json(
+      "{\"$inc\":{\"retries\":1},\"$push\":{\"labels\":\"urgent\"},\"$pull\":{\"labels\":\"backend\"}}",
+    ).unwrap(),
+  )
+  // Simulate crash & recover from snapshot + WAL
+  let recovered = @lib.recover_collection(storage, wal, "tasks")
+  let open_plan = recovered.explain(
+    @lib.parse_json("{\"owner\":\"ada\"}").unwrap(),
+  )
+  println("recovered tasks explain: \{open_plan.to_json()}")
+  // Compact WAL into snapshot
+  recovered.checkpoint(storage, wal)
+  let remaining = @lib.WalStorage::read_all(wal, "tasks").length()
+  println("wal records after checkpoint: \{remaining}")
+  let reloaded = @lib.recover_collection(storage, wal, "tasks")
+  println("reloaded after checkpoint: \{reloaded.count()} docs")
+}
+
+///|
+fn scenario4_analytics() -> Unit {
+  println("--- Scenario 4: Embedded analytics ---")
   let metrics = @lib.new_collection("metrics")
   let _ = metrics.create_unique_index(["day", "route"])
   let _ = metrics.upsert(

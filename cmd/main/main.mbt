@@ -72,17 +72,70 @@ fn run_bench() -> Unit {
       ]),
     )
   }
-  let filter = @lib.Doc([("city", @lib.Str("city42"))])
-  let scan = docs.explain(filter)
+  let eq_filter = @lib.Doc([("city", @lib.Str("city42"))])
+  let range_filter = @lib.Doc([
+    ("city", @lib.Str("city42")),
+    ("score", @lib.Doc([("$gte", @lib.Int(500)), ("$lt", @lib.Int(700))])),
+  ])
+  println("=== Single-field equality: city = \"city42\" (10,000 docs) ===")
+  let eq_scan = docs.explain(eq_filter)
+  let eq_scan_us = measure_us(10, fn() { let _ = docs.find(eq_filter) })
   println(
-    "COLLSCAN: docsExamined=\{scan.docs_examined} nReturned=\{scan.n_returned}",
+    "COLLSCAN: keysExamined=\{eq_scan.keys_examined} docsExamined=\{eq_scan.docs_examined} nReturned=\{eq_scan.n_returned} avg=\{eq_scan_us}us",
   )
   let _ = docs.create_index(["city"])
-  let ix = docs.explain(filter)
+  let eq_ix = docs.explain(eq_filter)
+  let eq_ix_us = measure_us(200, fn() { let _ = docs.find(eq_filter) })
   println(
-    "IXSCAN:   docsExamined=\{ix.docs_examined} keysExamined=\{ix.keys_examined} nReturned=\{ix.n_returned}",
+    "IXSCAN:   keysExamined=\{eq_ix.keys_examined} docsExamined=\{eq_ix.docs_examined} nReturned=\{eq_ix.n_returned} avg=\{eq_ix_us}us",
   )
   println(
-    "index examines \{scan.docs_examined / ix.docs_examined}x fewer documents",
+    "index examines \{eq_scan.docs_examined / eq_ix.docs_examined}x fewer documents",
   )
+  if eq_ix_us > 0.0 {
+    println("speedup:  \{eq_scan_us / eq_ix_us}x")
+  }
+  println("")
+  println(
+    "=== Compound bounded range: city = \"city42\", 500 <= score < 700 (10,000 docs) ===",
+  )
+  let docs2 = @lib.new_collection("bench_compound")
+  for i = 0; i < 10000; i = i + 1 {
+    let _ = docs2.insert_one(
+      @lib.Doc([
+        ("n", @lib.Int(i)),
+        ("city", @lib.Str("city\{i % 100}")),
+        ("score", @lib.Int(i % 1000)),
+      ]),
+    )
+  }
+  let r_scan = docs2.explain(range_filter)
+  let r_scan_us = measure_us(10, fn() { let _ = docs2.find(range_filter) })
+  println(
+    "COLLSCAN: keysExamined=\{r_scan.keys_examined} docsExamined=\{r_scan.docs_examined} nReturned=\{r_scan.n_returned} avg=\{r_scan_us}us",
+  )
+  let _ = docs2.create_index(["city", "score"])
+  let r_ix = docs2.explain(range_filter)
+  let r_ix_us = measure_us(200, fn() { let _ = docs2.find(range_filter) })
+  println(
+    "IXSCAN:   keysExamined=\{r_ix.keys_examined} docsExamined=\{r_ix.docs_examined} nReturned=\{r_ix.n_returned} avg=\{r_ix_us}us",
+  )
+  if r_ix.docs_examined > 0 {
+    println(
+      "index examines \{r_scan.docs_examined / r_ix.docs_examined}x fewer documents",
+    )
+  }
+  if r_ix_us > 0.0 {
+    println("speedup:  \{r_scan_us / r_ix_us}x")
+  }
+  println("Run `moon bench --target native` for statistical microbenchmarks.")
+}
+
+///|
+fn measure_us(iters : Int32, f : () -> Unit) -> Double {
+  let start = @bench.monotonic_clock_start()
+  for i = 0; i < iters; i = i + 1 {
+    f()
+  }
+  @bench.monotonic_clock_end(start) / iters.to_double()
 }

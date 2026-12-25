@@ -227,7 +227,10 @@ test "value ordering across types" {
     @doclet.values_equal(@doclet.Int(2), @doclet.Double(2.0)),
     content="true",
   )
-  debug_inspect(@doclet.compare_values(Null, @doclet.Int(0)), content="-1")
+  debug_inspect(
+    @doclet.compare_values(@doclet.Null, @doclet.Int(0)),
+    content="-1",
+  )
   debug_inspect(
     @doclet.compare_values(@doclet.Str("a"), @doclet.Bool(true)),
     content="-1",
@@ -376,4 +379,494 @@ test "unique index survives snapshot" {
   let restored = @doclet.load_from(storage, "users").unwrap()
   let dup = @doclet.parse_json("{\"name\":\"Ada\"}").unwrap()
   debug_inspect(restored.try_insert_one(dup) is None, content="true")
+}
+
+///|
+fn doc_ids(docs : Array[@doclet.Value]) -> Array[Int32] {
+  let ids : Array[Int32] = []
+  for d in docs {
+    match d.get_field("_id") {
+      Some(@doclet.Int(id)) => ids.push(id)
+      _ => ()
+    }
+  }
+  ids.sort()
+  ids
+}
+
+///|
+test "binary search ixscan exact examined counters" {
+  let col = @doclet.new_collection("metrics")
+  for i = 0; i < 200; i = i + 1 {
+    let _ = col.insert_one(
+      @doclet.Doc([
+        ("city", @doclet.Str("c\{i % 10}")),
+        ("score", @doclet.Int(i)),
+      ]),
+    )
+  }
+  let _ = col.create_index(["city", "score"])
+  // Equality prefix: 20 docs out of 200
+  let eq_plan = col.explain(@doclet.Doc([("city", @doclet.Str("c3"))]))
+  debug_inspect(eq_plan.stage, content="\"IXSCAN\"")
+  debug_inspect(eq_plan.keys_examined, content="20")
+  debug_inspect(eq_plan.docs_examined, content="20")
+  debug_inspect(eq_plan.n_returned, content="20")
+  // 0-match equality
+  let miss_plan = col.explain(@doclet.Doc([("city", @doclet.Str("missing"))]))
+  debug_inspect(miss_plan.stage, content="\"IXSCAN\"")
+  debug_inspect(miss_plan.keys_examined, content="0")
+  debug_inspect(miss_plan.docs_examined, content="0")
+  debug_inspect(miss_plan.n_returned, content="0")
+  // Single-sided range: c3 has scores 3,13,...,193 -> >= 150 gives 153,163,173,183,193 (5 docs)
+  let s_plan = col.explain(
+    @doclet.parse_json("{\"city\":\"c3\",\"score\":{\"$gte\":150}}").unwrap(),
+  )
+  debug_inspect(s_plan.stage, content="\"IXSCAN\"")
+  debug_inspect(s_plan.keys_examined, content="5")
+  debug_inspect(s_plan.docs_examined, content="5")
+  debug_inspect(s_plan.n_returned, content="5")
+  // Bounded range: 50 <= score < 100 in c3 -> 53,63,73,83,93 (5 docs)
+  let b_plan = col.explain(
+    @doclet.parse_json("{\"city\":\"c3\",\"score\":{\"$gte\":50,\"$lt\":100}}").unwrap(),
+  )
+  debug_inspect(b_plan.stage, content="\"IXSCAN\"")
+  debug_inspect(b_plan.keys_examined, content="5")
+  debug_inspect(b_plan.docs_examined, content="5")
+  debug_inspect(b_plan.n_returned, content="5")
+  // Impossible range: score >= 100 && score < 50
+  let imp_plan = col.explain(
+    @doclet.parse_json("{\"city\":\"c3\",\"score\":{\"$gte\":100,\"$lt\":50}}").unwrap(),
+  )
+  debug_inspect(imp_plan.stage, content="\"IXSCAN\"")
+  debug_inspect(imp_plan.keys_examined, content="0")
+  debug_inspect(imp_plan.docs_examined, content="0")
+  debug_inspect(imp_plan.n_returned, content="0")
+  // $in on first field (with duplicate value deduplicated)
+  let in_plan = col.explain(
+    @doclet.parse_json("{\"city\":{\"$in\":[\"c1\",\"c2\",\"c1\"]}}").unwrap(),
+  )
+  debug_inspect(in_plan.stage, content="\"IXSCAN\"")
+  debug_inspect(in_plan.keys_examined, content="40")
+  debug_inspect(in_plan.docs_examined, content="40")
+  debug_inspect(in_plan.n_returned, content="40")
+  // Flattened top-level $and uses compound bounded range
+  let and_plan = col.explain(
+    @doclet.parse_json(
+      "{\"$and\":[{\"city\":\"c3\"},{\"score\":{\"$gt\":50}},{\"score\":{\"$lte\":93}}]}",
+    ).unwrap(),
+  )
+  debug_inspect(and_plan.stage, content="\"IXSCAN\"")
+  debug_inspect(and_plan.keys_examined, content="5")
+  debug_inspect(and_plan.docs_examined, content="5")
+  debug_inspect(and_plan.n_returned, content="5")
+  // Empty $in examines nothing
+  let empty_in = col.explain(
+    @doclet.parse_json("{\"city\":{\"$in\":[]}}").unwrap(),
+  )
+  debug_inspect(empty_in.stage, content="\"IXSCAN\"")
+  debug_inspect(empty_in.keys_examined, content="0")
+  debug_inspect(empty_in.n_returned, content="0")
+}
+
+///|
+test "multikey array index equivalence" {
+  let make = fn() {
+    let c = @doclet.new_collection("orders")
+    let _ = c.insert_many([
+      @doclet.parse_json(
+        "{\"tags\":[\"a\",\"b\",\"a\"],\"items\":[{\"sku\":\"x\",\"qty\":1},{\"sku\":\"y\",\"qty\":5}]}",
+      ).unwrap(),
+      @doclet.parse_json(
+        "{\"tags\":[\"b\",\"c\"],\"items\":[{\"sku\":\"y\",\"qty\":2}]}",
+      ).unwrap(),
+      @doclet.parse_json(
+        "{\"tags\":[\"c\"],\"items\":[{\"sku\":\"z\",\"qty\":9}]}",
+      ).unwrap(),
+      @doclet.parse_json("{\"tags\":[],\"items\":[]}").unwrap(),
+      @doclet.parse_json("{\"other\":1}").unwrap(),
+    ])
+    c
+  }
+  let scan_col = make()
+  let ix_col = make()
+  let _ = ix_col.create_index(["tags"])
+  let _ = ix_col.create_index(["items.sku"])
+  let _ = ix_col.create_index(["items.qty"])
+  let queries = [
+    "{\"tags\":\"a\"}", "{\"tags\":\"b\"}", "{\"tags\":{\"$in\":[\"a\",\"b\"]}}",
+    "{\"tags\":[\"c\"]}", "{\"tags\":{\"$gte\":\"b\",\"$lt\":\"c\"}}", "{\"tags\":[]}",
+    "{\"items.sku\":\"y\"}", "{\"items.sku\":{\"$in\":[\"x\",\"z\"]}}", "{\"items.qty\":{\"$gte\":5}}",
+    "{\"tags\":null}",
+  ]
+  for q in queries {
+    let filter = @doclet.parse_json(q).unwrap()
+    let s = scan_col.explain(filter)
+    let x = ix_col.explain(filter)
+    debug_inspect(s.stage, content="\"COLLSCAN\"")
+    debug_inspect(x.stage, content="\"IXSCAN\"")
+    assert_eq(doc_ids(s.results), doc_ids(x.results))
+    assert_eq(s.n_returned, x.n_returned)
+  }
+}
+
+///|
+test "drop_index idempotent create and unique upgrade" {
+  let users = sample_users()
+  debug_inspect(users.create_index([]), content="\"\"")
+  debug_inspect(users.create_unique_index([]), content="\"\"")
+  let n1 = users.create_index(["name"])
+  let n2 = users.create_index(["name"])
+  debug_inspect(n1 == n2, content="true")
+  debug_inspect(users.index_names().length(), content="1")
+  // Upgrade existing non-unique index to unique in place
+  debug_inspect(users.create_unique_index(["name"]), content="\"name_1\"")
+  debug_inspect(users.index_names().length(), content="1")
+  let dup = @doclet.parse_json("{\"name\":\"Ada\"}").unwrap()
+  debug_inspect(users.try_insert_one(dup) is None, content="true")
+  debug_inspect(users.drop_index("missing_1"), content="false")
+  debug_inspect(users.drop_index("name_1"), content="true")
+  debug_inspect(users.index_names().length(), content="0")
+  // After dropping unique index, duplicate insert succeeds
+  debug_inspect(users.try_insert_one(dup) is Some(_), content="true")
+  let plan = users.explain(@doclet.Doc([("name", @doclet.Str("Ada"))]))
+  debug_inspect(plan.stage, content="\"COLLSCAN\"")
+}
+
+///|
+test "delete_one insert_many count and update unique atomicity" {
+  let col = @doclet.new_collection("items")
+  let _ = col.create_unique_index(["code"])
+  let inserted = col.insert_many([
+    @doclet.parse_json("{\"code\":\"a\",\"n\":1}").unwrap(),
+    @doclet.parse_json("{\"code\":\"b\",\"n\":2}").unwrap(),
+    @doclet.parse_json("{\"code\":\"a\",\"n\":3}").unwrap(),
+    @doclet.parse_json("{\"code\":\"c\",\"n\":4}").unwrap(),
+  ])
+  debug_inspect(inserted, content="3")
+  debug_inspect(col.count(), content="3")
+  // update_one unique conflict rejected
+  debug_inspect(
+    col.update_one(
+      @doclet.parse_json("{\"code\":\"b\"}").unwrap(),
+      @doclet.parse_json("{\"$set\":{\"code\":\"a\"}}").unwrap(),
+    ),
+    content="0",
+  )
+  // update_one _id conflict rejected
+  debug_inspect(
+    col.update_one(
+      @doclet.parse_json("{\"_id\":2}").unwrap(),
+      @doclet.parse_json("{\"$set\":{\"_id\":1}}").unwrap(),
+    ),
+    content="0",
+  )
+  // upsert conflict on update path
+  debug_inspect(
+    col.upsert(
+      @doclet.parse_json("{\"code\":\"b\"}").unwrap(),
+      @doclet.parse_json("{\"$set\":{\"code\":\"a\"}}").unwrap(),
+    ),
+    content="\"conflict\"",
+  )
+  // update_many atomic conflict: all or nothing
+  debug_inspect(
+    col.update_many(
+      @doclet.Doc([]),
+      @doclet.parse_json("{\"$set\":{\"code\":\"same\"}}").unwrap(),
+    ),
+    content="0",
+  )
+  debug_inspect(
+    col.count_documents(@doclet.parse_json("{\"code\":\"a\"}").unwrap()),
+    content="1",
+  )
+  // Non-conflicting batch $inc shift succeeds on unique numeric index
+  let nums = @doclet.new_collection("nums")
+  let _ = nums.create_unique_index(["n"])
+  let _ = nums.insert_many([
+    @doclet.parse_json("{\"n\":1}").unwrap(),
+    @doclet.parse_json("{\"n\":2}").unwrap(),
+    @doclet.parse_json("{\"n\":3}").unwrap(),
+  ])
+  debug_inspect(
+    nums.update_many(
+      @doclet.Doc([]),
+      @doclet.parse_json("{\"$inc\":{\"n\":1}}").unwrap(),
+    ),
+    content="3",
+  )
+  debug_inspect(
+    nums.explain(@doclet.parse_json("{\"n\":4}").unwrap()).n_returned,
+    content="1",
+  )
+  // delete_one removes only the first matching doc
+  let dup_col = @doclet.new_collection("dups")
+  let _ = dup_col.create_index(["k"])
+  let _ = dup_col.insert_many([
+    @doclet.parse_json("{\"k\":\"x\",\"v\":1}").unwrap(),
+    @doclet.parse_json("{\"k\":\"x\",\"v\":2}").unwrap(),
+  ])
+  debug_inspect(
+    dup_col.delete_one(@doclet.parse_json("{\"k\":\"x\"}").unwrap()),
+    content="1",
+  )
+  debug_inspect(dup_col.count(), content="1")
+  debug_inspect(
+    dup_col
+    .find_one(@doclet.parse_json("{\"k\":\"x\"}").unwrap())
+    .unwrap()
+    .get_field("v")
+    .unwrap()
+    .to_json(),
+    content="\"2\"",
+  )
+  debug_inspect(
+    dup_col.delete_one(@doclet.parse_json("{\"k\":\"none\"}").unwrap()),
+    content="0",
+  )
+}
+
+///|
+test "incremental index update and snapshot id uniqueness" {
+  let users = sample_users()
+  let _ = users.create_index(["city", "age"])
+  // Unindexed field update preserves index queries
+  debug_inspect(
+    users.update_one(
+      @doclet.parse_json("{\"name\":\"Bo\"}").unwrap(),
+      @doclet.parse_json("{\"$set\":{\"note\":\"hi\"}}").unwrap(),
+    ),
+    content="1",
+  )
+  debug_inspect(
+    users.explain(
+      @doclet.parse_json("{\"city\":\"Beijing\",\"age\":28}").unwrap(),
+    ).n_returned,
+    content="1",
+  )
+  // Indexed field update moves entry cleanly
+  debug_inspect(
+    users.update_one(
+      @doclet.parse_json("{\"name\":\"Bo\"}").unwrap(),
+      @doclet.parse_json("{\"$set\":{\"city\":\"Shanghai\",\"age\":30}}").unwrap(),
+    ),
+    content="1",
+  )
+  debug_inspect(
+    users.explain(@doclet.parse_json("{\"city\":\"Beijing\"}").unwrap()).n_returned,
+    content="1",
+  )
+  debug_inspect(
+    users.explain(
+      @doclet.parse_json("{\"city\":\"Shanghai\",\"age\":30}").unwrap(),
+    ).n_returned,
+    content="1",
+  )
+  // _id uniqueness works right after snapshot restore
+  let storage = @doclet.new_memory_storage()
+  users.save_to(storage)
+  let restored = @doclet.load_from(storage, "users").unwrap()
+  debug_inspect(
+    restored.try_insert_one(
+      @doclet.parse_json("{\"_id\":1,\"name\":\"Dup\"}").unwrap(),
+    )
+    is None,
+    content="true",
+  )
+}
+
+///|
+test "wal logging recovery and checkpoint compaction" {
+  let storage = @doclet.new_memory_storage()
+  let wal = @doclet.new_memory_wal_storage()
+  let col = @doclet.new_collection("tasks")
+  let _ = col.log_create_index(wal, ["owner"])
+  let _ = col.log_insert_one(
+    wal,
+    @doclet.parse_json("{\"owner\":\"ada\",\"title\":\"t1\",\"done\":false}").unwrap(),
+  )
+  let _ = col.log_insert_one(
+    wal,
+    @doclet.parse_json(
+      "{\"_id\":10,\"owner\":\"bo\",\"title\":\"t2\",\"done\":false}",
+    ).unwrap(),
+  )
+  let _ = col.log_update_one(
+    wal,
+    @doclet.parse_json("{\"title\":\"t1\"}").unwrap(),
+    @doclet.parse_json("{\"$set\":{\"done\":true}}").unwrap(),
+  )
+  let _ = col.log_delete_one(
+    wal,
+    @doclet.parse_json("{\"title\":\"t2\"}").unwrap(),
+  )
+  // Corrupt line is skipped safely during replay
+  @doclet.WalStorage::append(wal, "tasks", "{not valid json")
+  @doclet.WalStorage::append(wal, "tasks", "{\"op\":\"unknown_op\"}")
+  let recovered = @doclet.recover_collection(storage, wal, "tasks")
+  debug_inspect(recovered.count(), content="1")
+  debug_inspect(recovered.index_names().length(), content="1")
+  debug_inspect(
+    recovered.explain(@doclet.parse_json("{\"owner\":\"ada\"}").unwrap()).stage,
+    content="\"IXSCAN\"",
+  )
+  // next_id advanced past explicit _id 10
+  let next = recovered
+    .log_insert_one(
+      wal,
+      @doclet.parse_json("{\"owner\":\"cy\",\"title\":\"t3\"}").unwrap(),
+    )
+    .unwrap()
+  debug_inspect(next.get_field("_id").unwrap().to_json(), content="\"11\"")
+  // Checkpoint compacts WAL into snapshot
+  recovered.checkpoint(storage, wal)
+  debug_inspect(
+    @doclet.WalStorage::read_all(wal, "tasks").length(),
+    content="0",
+  )
+  let _ = recovered.log_drop_index(wal, "owner_1")
+  let reloaded = @doclet.recover_collection(storage, wal, "tasks")
+  debug_inspect(reloaded.count(), content="2")
+  debug_inspect(reloaded.index_names().length(), content="0")
+}
+
+///|
+test "json parser edge cases" {
+  debug_inspect(@doclet.parse_json("{123:1}") is None, content="true")
+  debug_inspect(@doclet.parse_json("{a\"b\":1}") is None, content="true")
+  debug_inspect(@doclet.parse_json("1.2.3") is None, content="true")
+  debug_inspect(@doclet.parse_json("1e2e3") is None, content="true")
+  debug_inspect(@doclet.parse_json("1.") is None, content="true")
+  debug_inspect(@doclet.parse_json("+1") is None, content="true")
+  debug_inspect(@doclet.parse_json("1e+") is None, content="true")
+  let sci = @doclet.parse_json("1.5e+2").unwrap()
+  debug_inspect(
+    @doclet.values_equal(sci, @doclet.Double(150.0)),
+    content="true",
+  )
+  let esc = @doclet.parse_json("{\"s\":\"a\\/b\\bc\\fd\"}").unwrap()
+  debug_inspect(
+    esc.get_field("s").unwrap().to_json(),
+    content="\"\\\"a/b\\\\bc\\\\fd\\\"\"",
+  )
+}
+
+///|
+test "query update and sort edge cases" {
+  let users = sample_users()
+  // $nor and $nin
+  let nor_f = @doclet.parse_json(
+    "{\"$nor\":[{\"city\":\"Beijing\"},{\"name\":\"Ada\"}]}",
+  ).unwrap()
+  debug_inspect(users.count_documents(nor_f), content="0")
+  let nin_f = @doclet.parse_json("{\"city\":{\"$nin\":[\"Beijing\"]}}").unwrap()
+  debug_inspect(users.count_documents(nin_f), content="1")
+  // missing field matches $eq: null, does not match $lt
+  debug_inspect(
+    users.count_documents(
+      @doclet.parse_json("{\"address\":{\"$eq\":null}}").unwrap(),
+    ),
+    content="1",
+  )
+  debug_inspect(
+    users.count_documents(
+      @doclet.parse_json("{\"address.zip\":{\"$lt\":\"999999\"}}").unwrap(),
+    ),
+    content="2",
+  )
+  // replacement update preserves _id
+  let _ = users.update_one(
+    @doclet.parse_json("{\"name\":\"Ada\"}").unwrap(),
+    @doclet.parse_json("{\"name\":\"Ada2\",\"city\":\"London\"}").unwrap(),
+  )
+  let ada2 = users
+    .find_one(@doclet.parse_json("{\"name\":\"Ada2\"}").unwrap())
+    .unwrap()
+  debug_inspect(ada2.get_field("_id").unwrap().to_json(), content="\"1\"")
+  // stable sort preserves insertion order on ties
+  let ties = @doclet.new_collection("ties")
+  let _ = ties.insert_many([
+    @doclet.parse_json("{\"g\":1,\"tag\":\"first\"}").unwrap(),
+    @doclet.parse_json("{\"g\":1,\"tag\":\"second\"}").unwrap(),
+    @doclet.parse_json("{\"g\":1,\"tag\":\"third\"}").unwrap(),
+  ])
+  let sorted = ties.find_with_options(@doclet.Doc([]), {
+    sort_field: "g",
+    sort_desc: false,
+    skip: 0,
+    limit: 0,
+  })
+  debug_inspect(
+    sorted[0].get_field("tag").unwrap().to_json(),
+    content="\"\\\"first\\\"\"",
+  )
+  debug_inspect(
+    sorted[2].get_field("tag").unwrap().to_json(),
+    content="\"\\\"third\\\"\"",
+  )
+  // skip beyond length returns empty
+  let empty = ties.find_with_options(@doclet.Doc([]), {
+    sort_field: "g",
+    sort_desc: false,
+    skip: 10,
+    limit: 5,
+  })
+  debug_inspect(empty.length(), content="0")
+}
+
+///|
+test "standard dataset collscan vs ixscan equivalence" {
+  let make = fn() {
+    let c = @doclet.new_collection("dataset")
+    for i = 0; i < 120; i = i + 1 {
+      let city = if i % 4 == 0 {
+        "Beijing"
+      } else if i % 4 == 1 {
+        "London"
+      } else if i % 4 == 2 {
+        "Tokyo"
+      } else {
+        "Paris"
+      }
+      let doc = if i % 6 == 0 {
+        @doclet.Doc([
+          ("city", @doclet.Str(city)),
+          ("age", @doclet.Int(18 + i % 40)),
+          (
+            "tags",
+            @doclet.Arr([@doclet.Str("t\{i % 5}"), @doclet.Str("t\{i % 3}")]),
+          ),
+        ])
+      } else {
+        @doclet.Doc([
+          ("city", @doclet.Str(city)),
+          ("age", @doclet.Int(18 + i % 40)),
+          ("tags", @doclet.Arr([@doclet.Str("t\{i % 5}")])),
+          ("profile", @doclet.Doc([("tier", @doclet.Int(i % 3))])),
+        ])
+      }
+      let _ = c.insert_one(doc)
+    }
+    c
+  }
+  let scan_col = make()
+  let ix_col = make()
+  let _ = ix_col.create_index(["city", "age"])
+  let _ = ix_col.create_index(["tags"])
+  let _ = ix_col.create_index(["profile.tier"])
+  let queries = [
+    "{\"city\":\"Beijing\"}", "{\"city\":\"Beijing\",\"age\":{\"$gte\":25,\"$lte\":45}}",
+    "{\"$and\":[{\"city\":\"London\"},{\"age\":{\"$gt\":20}},{\"age\":{\"$lt\":35}}]}",
+    "{\"city\":{\"$in\":[\"Tokyo\",\"Paris\"]},\"age\":{\"$gte\":30}}", "{\"tags\":\"t2\",\"city\":\"Beijing\"}",
+    "{\"profile.tier\":1,\"$or\":[{\"city\":\"Paris\"},{\"age\":{\"$lt\":22}}]}",
+    "{\"profile.tier\":{\"$eq\":null}}", "{\"profile.tier\":{\"$lt\":2}}",
+  ]
+  for q in queries {
+    let filter = @doclet.parse_json(q).unwrap()
+    let s = scan_col.explain(filter)
+    let x = ix_col.explain(filter)
+    assert_eq(doc_ids(s.results), doc_ids(x.results))
+    assert_eq(s.n_returned, x.n_returned)
+  }
 }

@@ -2,22 +2,114 @@
 
 ## Unreleased
 
-- $elemMatch for array elements (operator and document forms)
-- find_with_options: sort/skip/limit after filtering
+- Binary-search `IXSCAN` range execution (equality prefix + bounded
+  `$gt/$gte/$lt/$lte` or `$in`, flattened top-level `$and`)
+- `O(N log N)` index building/sorting, internal sorted `_id` index,
+  multikey array/nested-array indexes with overflow fallback, and
+  `O(N log N)` stable sorting in `find_with_options` / `aggregate_group`
+- `drop_index`, idempotent `create_index`, in-place upgrade in
+  `create_unique_index`, and `delete_one`
+- Consistency fixes: `insert_many` returns actual inserted count;
+  `update_one` performs incremental index maintenance with unique/`_id`
+  checks; `update_many` validates unique/`_id` constraints atomically;
+  `upsert` reports `"conflict"` on update path; `restore_collection`
+  rebuilds internal `_id` index
+- WAL persistence foundation: `WalStorage` trait, `MemoryWalStorage`,
+  `log_*` mutation helpers, `replay_wal`, `checkpoint`, and
+  `recover_collection`
+- Hardened JSON parser (`parse_string` opening quote check, `\b/\f/\/`
+  and `\uXXXX` / surrogate-pair escapes, control-char escaping below
+  `0x20`, strict RFC 8259 number grammar via `core/string` with
+  Int32-overflow Double fallback and Inf/NaN rejection)
+- Bug fixes from deep audit & adversarial fuzzing:
+  - Avoid intersecting both range bounds on multikey indexes so docs
+    with separate elements matching lower and upper bounds are found
+  - Dispatch `$and/$or/$nor` inside `$elemMatch` to document matching
+  - Defer `next_id` increment in `try_insert_one` until after unique
+    conflict check so rejected inserts do not leak IDs
+  - Use `Double::total_compare` in `compare_values` for strict total
+    order even with `NaN`
+  - Advance `next_id` past restored integer `_id` values in
+    `restore_collection`
+  - Guard `$inc/$push/$pull` with writable-path checks so dotted
+    updates never clobber arrays or scalar intermediates
+  - Promote `Int32` `$inc` overflow cleanly to `Double` instead of
+    wrapping around
+  - Deduplicate JSON object keys (last-write-wins) in `parse_object`
+    and `set_parts`, and reject raw control characters `< 0x20`
+    inside JSON strings
+  - Encode non-finite `Double` (`NaN`/`Inf`/`-Inf`) as JSON `null`
+    so `to_json()` and snapshots remain valid RFC 8259 JSON
+  - Enforce `max_json_depth = 256` in `parse_object` / `parse_array`
+    to prevent stack overflows on deeply nested input
+  - Reject non-object JSON snapshots and clamp `nextId` to `>= 1` in
+    `restore_collection`
+  - Preserve plain nested docs, explicit `$eq`, and top-level `$and`
+    equalities when seeding new documents in `upsert`
+  - Treat empty-string field keys `""` as regular fields (not `$`
+    operators) in `collect_field_conditions` and `seed_from_filter`
+  - Mark `Storage` and `WalStorage` as `pub(open)` traits so external
+    packages can implement custom persistence backends
+  - Flatten nested arrays collected during dotted-path traversal in
+    `get_parts` (e.g. `messages.tags`, `departments.members.name`)
+  - Reject unknown top-level `$`-prefixed operators in
+    `match_condition` instead of matching missing fields
+  - Skip colliding existing `_id` values when assigning auto `_id`s
+    (preventing deadlock after explicit integer/`Double` `_id`s),
+    handle `Int32` max cleanly, and advance `next_id` on explicit
+    inserts and `_id` updates in `update_one`/`update_many`/`upsert`
+  - Preserve empty nested arrays (e.g. `messages: [{tags: []}]`)
+    during dotted-path traversal in `get_parts`
+  - Use `StringBuilder` in `Value::to_json`, `parse_string`,
+    `parse_number`, `split_path`, and `format_index_name` to eliminate
+    quadratic string concatenation (and stop duplicate-key scans on
+    first match in `parse_object`)
+  - Match index identity by field list rather than formatted name in
+    `create_index` / `create_unique_index`, disambiguate colliding
+    index names (e.g. `["a", "b"]` vs `["a_1_b"]`) with `#2`/`#3`
+    suffixes, and preserve saved index names in `restore_collection`
+  - Replace fallback raw-value equality with exact sorted
+    candidate-set intersection in `unique_conflict_linear` /
+    `docs_unique_linear` so unique indexes stay exact even when
+    multikey documents overflow 1,024 tuples
+  - Upgrade `aggregate_group` from `O(N * G)` linear lookup to
+    `O(N log N)` stable sort-and-merge sweep
+- Benchmarks (`doclet_bench_wbtest.mbt` + timed `cmd/main -- bench`),
+  proposal-aligned scenarios (AI Agent, offline notes, WAL recovery,
+  analytics), expanded permanent test suite (63 tests including
+  differential fuzzing, random interleaved CRUD, multikey overflow,
+  exact multikey-overflow unique conflict checks, high-cardinality
+  2,500-group `aggregate_group`, JSON RFC 8259 & exact 256/257 depth,
+  1,000-element width, all 32 control chars & non-BMP Unicode,
+  MQL Boolean-algebra & operator-duality laws, non-finite double total
+  order, update-path safety, `find_with_options` edges,
+  multi-collection WAL isolation, every-prefix WAL crash recovery,
+  3-way WAL fuzzing, planner selection contract, external custom
+  storage/WAL trait backends, nested array paths, unknown operator
+  rejection, drain/refill lifecycle, zero equality across
+  `Int`/`Double`/`-0.0`, 1,000-doc churn, 5,000-doc scale tests,
+  explicit/auto `_id` interleaving & `Int32` max safety, empty nested
+  array path semantics, 3-field & duplicate-field indexes, colliding
+  index name coexistence & WAL drop, special collection names & WAL
+  idempotency, ~30KB string & 10,000-doc snapshot round-trips, and
+  400-doc cross-type WAL fuzzing), and GitHub Actions CI across `wasm`,
+  `wasm-gc`, `js`, and `native`
+- `$elemMatch` for array elements (operator and document forms)
+- `find_with_options`: sort/skip/limit after filtering
 - Unique indexes with conflict detection (create-time and
-  insert-time), persisted in snapshots; try_insert_one
-- upsert with inserted/updated/conflict reporting
-- aggregate_group: count/sum/avg per group key
+  insert-time), persisted in snapshots; `try_insert_one`
+- `upsert` with inserted/updated/conflict reporting
+- `aggregate_group`: count/sum/avg per group key
 
 ## 0.1.0
 
 - Document value model with dotted-path access and cross-type ordering
 - JSON encode/decode
-- MQL query subset: $and/$or/$nor, comparison and set operators,
-  $exists, nested paths, array semantics
-- Update operators: $set/$unset/$inc/$push/$pull, replacement updates
-- Collection CRUD with auto _id
+- MQL query subset: `$and/$or/$nor`, comparison and set operators,
+  `$exists`, nested paths, array semantics
+- Update operators: `$set/$unset/$inc/$push/$pull`, replacement updates
+- Collection CRUD with auto `_id`
 - Single-field and compound indexes (leftmost-prefix rule)
-- Query planner with explain(): COLLSCAN / IXSCAN, keys/docs examined
-- Persistence interface: Storage trait, JSON snapshots, MemoryStorage
+- Query planner with `explain()`: COLLSCAN / IXSCAN, keys/docs examined
+- Persistence interface: `Storage` trait, JSON snapshots, `MemoryStorage`
 - Demo CLI with index-vs-scan benchmark, scenario examples

@@ -1,10 +1,12 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "1shuishui/doclet"
 
 // Values
 pub fn apply_update(Value, Value) -> Value
 
 pub fn compare_values(Value, Value) -> Int32
+
+pub fn default_find_options() -> FindOptions
 
 pub fn doc(Array[(String, Value)]) -> Value
 
@@ -16,7 +18,11 @@ pub fn new_collection(String) -> Collection
 
 pub fn new_memory_storage() -> MemoryStorage
 
+pub fn new_memory_wal_storage() -> MemoryWalStorage
+
 pub fn parse_json(String) -> Value?
+
+pub fn[S : Storage, W : WalStorage] recover_collection(S, W, String) -> Collection
 
 pub fn restore_collection(String) -> Collection?
 
@@ -32,21 +38,39 @@ pub struct Collection {
   mut docs : Array[Value]
   indexes : Array[Index]
   mut next_id : Int32
+  mut id_entries : Array[IndexEntry]
 }
+pub fn Collection::aggregate_group(Self, String, String) -> Array[Value]
+pub fn[S : Storage, W : WalStorage] Collection::checkpoint(Self, S, W) -> Unit
 pub fn Collection::count(Self) -> Int32
 pub fn Collection::count_documents(Self, Value) -> Int32
 pub fn Collection::create_index(Self, Array[String]) -> String
+pub fn Collection::create_unique_index(Self, Array[String]) -> String
 pub fn Collection::delete_many(Self, Value) -> Int32
+pub fn Collection::delete_one(Self, Value) -> Int32
+pub fn Collection::drop_index(Self, String) -> Bool
 pub fn Collection::explain(Self, Value) -> Explain
 pub fn Collection::find(Self, Value) -> Array[Value]
 pub fn Collection::find_one(Self, Value) -> Value?
+pub fn Collection::find_with_options(Self, Value, FindOptions) -> Array[Value]
 pub fn Collection::index_names(Self) -> Array[String]
 pub fn Collection::insert_many(Self, Array[Value]) -> Int32
 pub fn Collection::insert_one(Self, Value) -> Value
+pub fn[W : WalStorage] Collection::log_create_index(Self, W, Array[String], unique? : Bool) -> String
+pub fn[W : WalStorage] Collection::log_delete_many(Self, W, Value) -> Int32
+pub fn[W : WalStorage] Collection::log_delete_one(Self, W, Value) -> Int32
+pub fn[W : WalStorage] Collection::log_drop_index(Self, W, String) -> Bool
+pub fn[W : WalStorage] Collection::log_insert_one(Self, W, Value) -> Value?
+pub fn[W : WalStorage] Collection::log_update_many(Self, W, Value, Value) -> Int32
+pub fn[W : WalStorage] Collection::log_update_one(Self, W, Value, Value) -> Int32
+pub fn Collection::replay_wal(Self, Array[String]) -> Int32
 pub fn[S : Storage] Collection::save_to(Self, S) -> Unit
 pub fn Collection::snapshot(Self) -> String
+pub fn Collection::try_insert_one(Self, Value) -> Value?
+pub fn Collection::unique_conflict(Self, Value, Int32) -> Bool
 pub fn Collection::update_many(Self, Value, Value) -> Int32
 pub fn Collection::update_one(Self, Value, Value) -> Int32
+pub fn Collection::upsert(Self, Value, Value) -> String
 
 pub(all) struct Explain {
   stage : String
@@ -58,9 +82,19 @@ pub(all) struct Explain {
 }
 pub fn Explain::to_json(Self) -> String
 
+pub(all) struct FindOptions {
+  sort_field : String
+  sort_desc : Bool
+  skip : Int32
+  limit : Int32
+}
+
 pub struct Index {
   name : String
   fields : Array[String]
+  unique : Bool
+  mut is_multikey : Bool
+  mut multikey_overflow : Bool
   mut entries : Array[IndexEntry]
 }
 
@@ -72,14 +106,23 @@ pub struct IndexEntry {
 pub struct IndexProbe {
   index : Index
   equalities : Array[Value]
-  range_op : String
-  range_value : Value
+  has_in : Bool
+  in_values : Array[Value]
+  lower_op : String
+  lower_value : Value
+  upper_op : String
+  upper_value : Value
 }
 
 pub struct MemoryStorage {
   entries : Array[(String, String)]
 }
 pub impl Storage for MemoryStorage
+
+pub struct MemoryWalStorage {
+  entries : Array[(String, Array[String])]
+}
+pub impl WalStorage for MemoryWalStorage
 
 pub(all) enum Value {
   Null
@@ -100,7 +143,13 @@ pub fn Value::unset_path(Self, String) -> Self
 // Type aliases
 
 // Traits
-pub trait Storage {
+pub(open) trait Storage {
   fn save(Self, String, String) -> Unit
   fn load(Self, String) -> String?
+}
+
+pub(open) trait WalStorage {
+  fn append(Self, String, String) -> Unit
+  fn read_all(Self, String) -> Array[String]
+  fn clear(Self, String) -> Unit
 }
