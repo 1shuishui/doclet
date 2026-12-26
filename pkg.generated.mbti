@@ -10,11 +10,15 @@ pub fn default_find_options() -> FindOptions
 
 pub fn doc(Array[(String, Value)]) -> Value
 
+pub fn[S : Storage] load_database_from(S, String) -> Database?
+
 pub fn[S : Storage] load_from(S, String) -> Collection?
 
 pub fn matches(Value, Value) -> Bool
 
 pub fn new_collection(String) -> Collection
+
+pub fn new_database(String) -> Database
 
 pub fn new_memory_storage() -> MemoryStorage
 
@@ -22,9 +26,17 @@ pub fn new_memory_wal_storage() -> MemoryWalStorage
 
 pub fn parse_json(String) -> Value?
 
+pub fn project_document(Value, Value) -> Value
+
 pub fn[S : Storage, W : WalStorage] recover_collection(S, W, String) -> Collection
 
+pub fn[S : Storage, W : WalStorage] recover_database(S, W, String) -> Database
+
+pub fn regex_match(String, String, options? : String) -> Bool
+
 pub fn restore_collection(String) -> Collection?
+
+pub fn restore_database(String) -> Database?
 
 pub fn split_path(String) -> Array[String]
 
@@ -40,37 +52,65 @@ pub struct Collection {
   mut next_id : Int32
   mut id_entries : Array[IndexEntry]
 }
+pub fn Collection::aggregate(Self, Array[Value]) -> Array[Value]
 pub fn Collection::aggregate_group(Self, String, String) -> Array[Value]
 pub fn[S : Storage, W : WalStorage] Collection::checkpoint(Self, S, W) -> Unit
 pub fn Collection::count(Self) -> Int32
 pub fn Collection::count_documents(Self, Value) -> Int32
 pub fn Collection::create_index(Self, Array[String]) -> String
+pub fn Collection::create_sparse_index(Self, Array[String]) -> String
+pub fn Collection::create_sparse_unique_index(Self, Array[String]) -> String
 pub fn Collection::create_unique_index(Self, Array[String]) -> String
 pub fn Collection::delete_many(Self, Value) -> Int32
 pub fn Collection::delete_one(Self, Value) -> Int32
+pub fn Collection::distinct(Self, String, filter? : Value) -> Array[Value]
 pub fn Collection::drop_index(Self, String) -> Bool
 pub fn Collection::explain(Self, Value) -> Explain
 pub fn Collection::find(Self, Value) -> Array[Value]
 pub fn Collection::find_one(Self, Value) -> Value?
+pub fn Collection::find_one_and_delete(Self, Value) -> Value?
+pub fn Collection::find_one_and_update(Self, Value, Value, return_new? : Bool, upsert? : Bool) -> Value?
+pub fn Collection::find_projected(Self, Value, Value, options? : FindOptions) -> Array[Value]
 pub fn Collection::find_with_options(Self, Value, FindOptions) -> Array[Value]
 pub fn Collection::index_names(Self) -> Array[String]
 pub fn Collection::insert_many(Self, Array[Value]) -> Int32
 pub fn Collection::insert_one(Self, Value) -> Value
-pub fn[W : WalStorage] Collection::log_create_index(Self, W, Array[String], unique? : Bool) -> String
+pub fn[W : WalStorage] Collection::log_create_index(Self, W, Array[String], unique? : Bool, sparse? : Bool) -> String
 pub fn[W : WalStorage] Collection::log_delete_many(Self, W, Value) -> Int32
 pub fn[W : WalStorage] Collection::log_delete_one(Self, W, Value) -> Int32
 pub fn[W : WalStorage] Collection::log_drop_index(Self, W, String) -> Bool
+pub fn[W : WalStorage] Collection::log_find_one_and_delete(Self, W, Value) -> Value?
+pub fn[W : WalStorage] Collection::log_find_one_and_update(Self, W, Value, Value, return_new? : Bool, upsert? : Bool) -> Value?
 pub fn[W : WalStorage] Collection::log_insert_one(Self, W, Value) -> Value?
 pub fn[W : WalStorage] Collection::log_update_many(Self, W, Value, Value) -> Int32
 pub fn[W : WalStorage] Collection::log_update_one(Self, W, Value, Value) -> Int32
+pub fn[W : WalStorage] Collection::log_upsert(Self, W, Value, Value) -> String
 pub fn Collection::replay_wal(Self, Array[String]) -> Int32
 pub fn[S : Storage] Collection::save_to(Self, S) -> Unit
 pub fn Collection::snapshot(Self) -> String
+pub fn Collection::transaction(Self, (Self) -> Bool) -> Bool
 pub fn Collection::try_insert_one(Self, Value) -> Value?
 pub fn Collection::unique_conflict(Self, Value, Int32) -> Bool
 pub fn Collection::update_many(Self, Value, Value) -> Int32
 pub fn Collection::update_one(Self, Value, Value) -> Int32
 pub fn Collection::upsert(Self, Value, Value) -> String
+
+pub struct Database {
+  name : String
+  collections : Array[Collection]
+  dropped_collections : Array[String]
+}
+pub fn Database::aggregate(Self, String, Array[Value]) -> Array[Value]
+pub fn[S : Storage, W : WalStorage] Database::checkpoint(Self, S, W) -> Unit
+pub fn Database::collection(Self, String) -> Collection
+pub fn Database::collection_names(Self) -> Array[String]
+pub fn Database::count(Self) -> Int32
+pub fn Database::drop_collection(Self, String) -> Bool
+pub fn Database::get_collection(Self, String) -> Collection?
+pub fn Database::has_collection(Self, String) -> Bool
+pub fn[S : Storage] Database::save_to(Self, S) -> Unit
+pub fn Database::snapshot(Self) -> String
+pub fn Database::transaction(Self, (Self) -> Bool) -> Bool
 
 pub(all) struct Explain {
   stage : String
@@ -93,6 +133,7 @@ pub struct Index {
   name : String
   fields : Array[String]
   unique : Bool
+  sparse : Bool
   mut is_multikey : Bool
   mut multikey_overflow : Bool
   mut entries : Array[IndexEntry]

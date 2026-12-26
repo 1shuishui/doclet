@@ -112,7 +112,7 @@ let max_json_depth : Int32 = 256
 /// Parse JSON text into a Value. Numbers without '.'/'e' become Int,
 /// others Double. Returns None on malformed or deeply nested input.
 pub fn parse_json(text : String) -> Value? {
-  let parser = { chars: text.to_array(), pos: 0, depth: 0, }
+  let parser : JsonParser = { chars: text.to_array(), pos: 0, depth: 0, }
   let value = parse_value(parser)
   skip_ws(parser)
   match value {

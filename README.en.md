@@ -32,55 +32,79 @@ Use cases:
   compare numerically)
 - CRUD with auto `_id`: `insert_one / try_insert_one / insert_many`
   (returns actual inserted count), `find / find_with_options` (stable
-  sort/skip/limit), `find_one / count / count_documents / update_one /
-  update_many / upsert / delete_one / delete_many`
-- MQL subset: implicit AND, `$and/$or/$nor`,
-  `$eq/$ne/$gt/$gte/$lt/$lte/$in/$nin/$exists/$elemMatch`, dotted
-  paths, array semantics
-- Update operators: `$set/$unset/$inc/$push/$pull`, replacement
-  updates keep `_id`; `update_one` updates indexes incrementally with
-  unique/`_id` checks, `update_many` validates unique/`_id` constraints
-  atomically (all-or-nothing), `upsert` reports `"conflict"` on both
-  update and insert paths
+  sort/skip/limit), `find_projected` (sort/skip/limit before
+  projection), `find_one / find_one_and_update / find_one_and_delete /
+  distinct / count / count_documents / update_one / update_many /
+  upsert / delete_one / delete_many`
+- MQL subset & projection: implicit AND, `$and/$or/$nor`,
+  `$eq/$ne/$gt/$gte/$lt/$lte/$in/$nin/$exists/$elemMatch/$size/$regex`
+  (`$options`: `i`/`m`/`s`, backed by a pure MoonBit linear-time
+  Thompson NFA engine immune to ReDoS), `$type`, `$all`, `$not`, dotted
+  paths, array semantics, and `project_document` (inclusion/exclusion
+  for top-level, nested, and array-of-document paths preserving empty
+  arrays and sparse docs, independent `_id` control, and `"$field"`
+  computed aliases)
+- Update operators: `$set/$setOnInsert/$unset/$inc/$mul/$min/$max/
+  $rename/$push ($each)/$addToSet ($each)/$pop/$pull/$pullAll`,
+  replacement updates keep `_id`; `update_one` updates indexes
+  incrementally with unique/`_id` checks, `update_many` validates
+  unique/`_id` constraints atomically (all-or-nothing), `upsert`
+  reports `"conflict"` on both update and insert paths
 - Indexes: single-field, compound (leftmost-prefix rule), multikey
   (array & nested array paths, capped at 1024 tuples/doc with safe
   scan fallback and exact candidate-set intersection for unique
-  constraints), idempotent `create_index`, `drop_index`, and
-  `create_unique_index` (in-place upgrade by field list, disambiguated
-  colliding names, internal sorted `_id` index)
-- Minimal aggregation: `aggregate_group(field, value_field)` returns
-  `count/sum/avg` per group via `O(N log N)` stable sort-and-merge
+  constraints), and sparse / sparse-unique indexes
+  (`create_sparse_index / create_sparse_unique_index`, skipping docs
+  missing all indexed fields while indexing explicit `null`),
+  idempotent `create_index`, `drop_index`, and `create_unique_index`
+  (in-place upgrade by field list, disambiguated colliding names,
+  internal sorted `_id` index)
+- Aggregation pipeline: `aggregate` and `Database::aggregate` support
+  `$match` (leading stage uses query planner `IXSCAN`), `$project`
+  (with `"$field"` aliases and spec key dedup), `$addFields/$set`,
+  `$unset`, `$unwind` (with `preserveNullAndEmptyArrays` and
+  writable-path guards so array-crossing paths never clobber
+  intermediates), `$group` (compound `_id`, array expressions, and
+  `$sum/$avg/$min/$max/$first/$last/$push/$addToSet/$count`),
+  `$sortByCount`, `$lookup` (cross-collection join), `$sort`, `$skip`,
+  `$limit`, and `$count`; `aggregate_group(field, value_field)` remains
+  as a quick helper
 - Planner: flattens top-level `$and`, picks longest leftmost prefix
   (equalities + optional bounded range `$gt/$gte/$lt/$lte` or `$in`),
   executes binary-search `IXSCAN` (with deduplication for multikey and
-  `$in`), or falls back to `COLLSCAN`; `explain()` reports `stage`,
-  `indexName`, `keysExamined`, `docsExamined`, `nReturned`
-- Persistence & WAL: `pub(open) trait Storage` snapshot trait +
-  `pub(open) trait WalStorage` trait (`MemoryStorage` /
-  `MemoryWalStorage`), `log_*` write helpers, `replay_wal` (skips
-  malformed records, advances `next_id`), `checkpoint`, and
-  `recover_collection`
+  `$in`, and safe `COLLSCAN` fallback when sparse indexes could match
+  missing fields); `explain()` reports `stage`, `indexName`,
+  `keysExamined`, `docsExamined`, `nReturned`
+- Multi-collection, Transactions & Persistence/WAL: `Database` container
+  (`new_database / collection / get_collection / has_collection /
+  collection_names / drop_collection / aggregate / transaction /
+  snapshot / restore_database / save_to / load_database_from /
+  checkpoint / recover_database`, with `checkpoint` clearing WAL
+  streams of dropped collections); atomic rollback transactions
+  (`Collection::transaction / Database::transaction`);
+  `pub(open) trait Storage` + `pub(open) trait WalStorage`
+  (`MemoryStorage` / `MemoryWalStorage`), `log_*` helpers (including
+  `log_upsert`, `log_find_one_and_update`, `log_find_one_and_delete`,
+  and `log_create_index(..., unique=, sparse=)`), `replay_wal`,
+  `checkpoint`, and `recover_collection`
 - JSON codec: `Value::to_json` / `parse_json` with strict RFC 8259
   validation (key quoting, `core/string` numbers with Int32-overflow
   `Double` fallback, `Inf`/`NaN` & control-char rejection,
   `\b / \f / \/ / \uXXXX` and surrogate-pair escapes, 256-level depth
   limit, linear `StringBuilder` encoding/decoding)
-- Tests & stress suite: 63 permanent tests (including differential
-  fuzzing, random interleaved CRUD drift checks, multikey overflow
-  fallback & exact overflow uniqueness, 2,500-group high-cardinality
-  `aggregate_group`, external custom storage/WAL trait backends, nested
-  array path flattening & empty nested array semantics, explicit/auto
-  `_id` interleaving & `Int32` max safety, 3-field/duplicate-field/
-  colliding index name disambiguation, MQL Boolean-algebra & operator-
-  duality laws, unknown operator rejection, drain/refill lifecycle,
-  non-finite double total-order axioms, exact 256/257 JSON depth,
-  1,000-element width, all 32 control chars & non-BMP Unicode,
-  update-path safety & overflow checks, multi-collection WAL isolation,
-  idempotent replay & every-prefix WAL crash recovery, special
-  collection names, 3-way WAL fuzzing, planner selection contract,
-  ~30KB string & 10,000-doc snapshot round-trips, 1,000-doc churn,
-  400-doc cross-type WAL fuzzing, and 5,000-doc scale tests) across
-  `wasm / wasm-gc / js / native`
+- Tests & stress suite: 120 permanent tests (base suite, adversarial
+  stress/fuzz suite, feature suite, core extension suite, and torture
+  suite covering contradictory planner bounds, IEEE 754 `NaN`/`Inf`/
+  `-0.0` index parity, scalar-to-overflow index lifecycle transitions,
+  all 13 update operators combined, Thompson NFA Unicode/emoji/2,000-
+  char linear stress & ReDoS immunity, strict `$not` validation,
+  `$rename` ancestor/unique guards, `$lookup` injection immunity/multi-
+  hop/cyclic joins, custom external `Storage`/`WalStorage` hostile WAL
+  crash-prefix replay, 3-level nested multi-collection transactions,
+  colliding index names across WAL/checkpoint/rollback, RFC 8259
+  grammar & depth-256 limits, 17,576-triple total-order axioms, 500-
+  and 1,000-op lockstep chaos fuzz oracles, and 5,000-doc scale
+  aggregate/snapshot round-trip) across `wasm / wasm-gc / js / native`
 
 ## Quick start
 
@@ -106,10 +130,9 @@ moon bench --target native  # @bench.T microbenchmarks
 
 ## Roadmap
 
-- Full aggregation pipeline (`$match/$group/$sort/$limit`)
-- Sparse indexes
-- Multi-collection `Database` abstraction & disk/browser `WalStorage` adapters
-- Projection
+- Disk and browser (`localStorage` / `IndexedDB`) `Storage`/`WalStorage` adapter packages
+- B-Tree index upgrade for large write/delete-heavy collections
+- Optional native per-collection read/write lock wrapper package
 
 ## License
 

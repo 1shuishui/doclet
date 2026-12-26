@@ -2,6 +2,108 @@
 
 ## Unreleased
 
+- Multi-collection `Database` container (`new_database`, `collection`,
+  `get_collection`, `has_collection`, `collection_names`,
+  `drop_collection`, `snapshot` / `restore_database`, `save_to` /
+  `load_database_from`, `checkpoint`, `recover_database`)
+- Projection (`project_document`, `Collection::find_projected` with
+  sort/skip/limit before projection; inclusion/exclusion for top-level,
+  nested, and array-of-document paths, plus `"$field.path"` computed
+  aliases and `_id` overrides)
+- Full aggregation pipeline (`Collection::aggregate`): `$match`
+  (leading stage uses query planner `IXSCAN`), `$project`, `$unwind`
+  (with `preserveNullAndEmptyArrays`), `$group` (`$sum`, `$avg`,
+  `$min`, `$max`, `$first`, `$last`, `$push`, `$addToSet`, `$count`,
+  compound `_id` and array expressions), `$sort`, `$skip`, `$limit`,
+  and `$count`
+- Sparse and sparse-unique indexes (`create_sparse_index`,
+  `create_sparse_unique_index`, `sparse` flag persisted in snapshots
+  and WAL, safe `COLLSCAN` fallback when queries can match missing
+  fields)
+- New operators & WAL polish: `$size` query operator (including inside
+  `$elemMatch`), `$addToSet` update operator (deduplicating with
+  writable-path guard), and `Collection::log_upsert` (appends WAL
+  only on insert/update, not conflict)
+- Pure MoonBit linear-time Thompson NFA regex engine (`regex.mbt`,
+  `regex_match` with `i`/`m`/`s` flags, anchors, classes, escapes,
+  quantifiers, and safety caps — immune to ReDoS)
+- New query operators: `$regex`/`$options`, `$type`, `$all` (including
+  `$elemMatch`), and `$not`
+- New update operators: `$rename`, `$min`, `$max`, `$mul`, `$pop`,
+  `$push` with `$each`, `$addToSet` with `$each`, `$pullAll`, and
+  `$setOnInsert` (on `upsert` / `find_one_and_update` insert paths)
+- New collection/WAL helpers: `Collection::distinct`,
+  `find_one_and_update`, `find_one_and_delete`,
+  `log_find_one_and_update`, and `log_find_one_and_delete`
+- New aggregation stages & cross-collection join: `$addFields`/`$set`,
+  `$unset`, `$sortByCount`, and `$lookup` via `Database::aggregate`
+- Atomic rollback transactions: `Collection::transaction` and
+  `Database::transaction` (supporting nested commit/rollback across
+  docs, indexes, `next_id`, collection membership, and dropped list)
+- Expanded permanent test suite to **120 tests** (added
+  `doclet_features_test.mbt`, `doclet_core_ext_test.mbt`, and
+  `doclet_torture_test.mbt` covering all new core features, regex
+  caps/unicode/emoji/2000-char linear stress/ReDoS immunity, strict
+  `$not` validation, `$rename` ancestor/descendant & unique/sparse
+  guards, `$lookup` operator-injection immunity/multi-hop/cyclic joins,
+  nested 3-level DB transactions & colliding-index rollback, custom
+  external `Storage`/`WalStorage` hostile WAL crash-prefix replay,
+  contradictory bounds & IEEE 754 `NaN`/`Inf`/`-0.0` index parity,
+  scalar-to-overflow index lifecycle transitions, all 13 update ops
+  combined, 1,000-op deterministic chaos fuzz oracle, 5,000-doc high-
+  scale aggregate & snapshot round-trip, exhaustive RFC 8259 grammar &
+  depth-256 limits, and 17,576-triple total-order axioms)
+- Round 11 audit fixes on new core features:
+  - Wrap non-array `$lookup` `localField` values in `$eq` and reject
+    `$`-prefixed `foreignField` names in `run_lookup` to prevent MQL
+    operator injection when document data contains `$`-prefixed objects
+  - Validate `$not` operands strictly via `is_valid_not_operand`
+    (rejecting unknown/logical operators, lone `$options`, invalid
+    option flags, and malformed `$regex` patterns instead of negating
+    `false` into `true`)
+  - Guard `$rename` (`rename_path`) against ancestor/descendant path
+    overlap (`a` <-> `a.b`) to prevent self-nesting or sibling deletion
+  - Unset existing writable target fields in `$addFields`/`$set`
+    (`run_add_fields`) when a computed `"$field"` source is missing
+  - Reject unattached/stacked brace quantifiers (`{2}`, `a*{2}`),
+    quantified anchors (`^*`, `$+`, `^{2}`), and unknown option flags in
+    `regex.mbt`, and add `\f` / `\v` escape support
+- Round 8 audit fixes on new features:
+  - Support `"$field.path"` computed aliases (including computed-only
+    with `_id: 0`, `_id` overrides, and exclusion + computed combos)
+    in `project_document` without clobbering array targets
+  - Preserve empty arrays (`[]`) and map non-matching document elements
+    to `{}` in `apply_include` array projections
+  - Ignore `Double(NaN)` flags in `proj_flag` instead of treating them
+    as inclusion
+  - Guard `$unwind` with `lookup_writable_path` so dotted paths
+    crossing arrays or scalars never clobber intermediate containers
+  - Evaluate `$` field references inside array expressions in `$group`
+    (`eval_group_expr`), and deduplicate duplicate keys (last-write-wins)
+    in `$project`, `$group`, and `$sort` specs
+  - Track dropped collections on `Database` so `Database::checkpoint`
+    clears their WAL streams and prevents ghost resurrection if a
+    collection name is later recreated
+- Round 9 audit fixes:
+  - Reject non-document values on non-empty document filters in
+    `matches()` (fixing `$elemMatch` false positives on scalar array
+    elements while keeping empty filter `{}` matching any value)
+  - Guard `$set` and `upsert` filter seeding (`seed_from_filter`) with
+    `path_crosses_array` so dotted writes never overwrite array
+    intermediates while preserving scalar-to-object `$set` overwrites
+  - Unset existing writable target fields in `apply_computed_fields`
+    when a computed `"$field"` source is missing
+  - Deduplicate keys (last-write-wins) inside compound document
+    expressions in `eval_group_expr`
+  - Skip corrupted non-document entries inside snapshot `"docs"` arrays
+    in `collection_from_value`
+- Round 10 hardening fixes:
+  - Skip non-document `"doc"` payloads during WAL `"insert"` replay in
+    `Collection::replay_wal`
+  - Deduplicate duplicate `_id` entries (keeping first occurrence) in
+    corrupted snapshots during `collection_from_value`
+  - Deduplicate keys (last-write-wins) in `$group` accumulator specs
+    inside `compute_accumulator`
 - Binary-search `IXSCAN` range execution (equality prefix + bounded
   `$gt/$gte/$lt/$lte` or `$in`, flattened top-level `$and`)
 - `O(N log N)` index building/sorting, internal sorted `_id` index,

@@ -57,6 +57,7 @@ test "create_index_10k" (b : @bench.T) {
       name: "city_1_score_1",
       fields: ["city", "score"],
       unique: false,
+      sparse: false,
       is_multikey: false,
       multikey_overflow: false,
       entries: [],

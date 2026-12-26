@@ -27,6 +27,7 @@ pub struct Index {
   name : String
   fields : Array[String]
   unique : Bool
+  sparse : Bool
   mut is_multikey : Bool
   mut multikey_overflow : Bool
   mut entries : Array[IndexEntry]
@@ -146,6 +147,9 @@ pub fn Collection::unique_conflict(
   }
   for index in self.indexes {
     if index.unique {
+      if index.sparse && doc_all_fields_missing(index, document) {
+        continue
+      }
       let (tuples, overflow) = index_key_tuples(index, document)
       if overflow || index.multikey_overflow {
         if unique_conflict_linear(self.docs, index, document, except_position) {
@@ -165,6 +169,16 @@ pub fn Collection::unique_conflict(
     }
   }
   false
+}
+
+///|
+fn doc_all_fields_missing(index : Index, document : Value) -> Bool {
+  for field in index.fields {
+    if document.get_path(field) is Some(_) {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -228,6 +242,9 @@ fn unique_conflict_linear(
   let doc_cands = doc_sorted_candidates(index, document)
   for i = 0; i < docs.length(); i = i + 1 {
     if i != except_position {
+      if index.sparse && doc_all_fields_missing(index, docs[i]) {
+        continue
+      }
       let mut shared = true
       for f = 0; f < index.fields.length(); f = f + 1 {
         let other_cands = sorted_value_candidates(
@@ -250,6 +267,9 @@ fn unique_conflict_linear(
 fn docs_unique_linear(docs : Array[Value], index : Index) -> Bool {
   let all_cands : Array[Array[Array[Value]]] = []
   for doc in docs {
+    if index.sparse && doc_all_fields_missing(index, doc) {
+      continue
+    }
     all_cands.push(doc_sorted_candidates(index, doc))
   }
   for i = 0; i < all_cands.length(); i = i + 1 {
@@ -346,25 +366,33 @@ fn create_index_named(
   fields : Array[String],
   preferred_name : String,
   unique : Bool,
+  sparse : Bool,
 ) -> String {
   if fields.length() == 0 {
     return ""
   }
   for i = 0; i < self.indexes.length(); i = i + 1 {
     if fields_equal(self.indexes[i].fields, fields) {
-      if !unique {
+      if !unique && !sparse {
+        return self.indexes[i].name
+      }
+      let next_unique = self.indexes[i].unique || unique
+      let next_sparse = self.indexes[i].sparse || sparse
+      if next_unique == self.indexes[i].unique &&
+        next_sparse == self.indexes[i].sparse {
         return self.indexes[i].name
       }
       let index : Index = {
         name: self.indexes[i].name,
         fields: fields.copy(),
-        unique: true,
+        unique: next_unique,
+        sparse: next_sparse,
         is_multikey: false,
         multikey_overflow: false,
         entries: [],
       }
       build_index_entries(index, self.docs)
-      if !unique_index_valid(self, index) {
+      if next_unique && !unique_index_valid(self, index) {
         return ""
       }
       self.indexes[i] = index
@@ -381,6 +409,7 @@ fn create_index_named(
     name,
     fields: fields.copy(),
     unique,
+    sparse,
     is_multikey: false,
     multikey_overflow: false,
     entries: [],
@@ -402,7 +431,29 @@ pub fn Collection::create_index(
   self : Collection,
   fields : Array[String],
 ) -> String {
-  create_index_named(self, fields, "", false)
+  create_index_named(self, fields, "", false, false)
+}
+
+///|
+/// Create a sparse index that skips documents missing all indexed
+/// fields. Upgrades an existing non-sparse index on the same fields
+/// in place.
+pub fn Collection::create_sparse_index(
+  self : Collection,
+  fields : Array[String],
+) -> String {
+  create_index_named(self, fields, "", false, true)
+}
+
+///|
+/// Create a sparse unique index: uniqueness is enforced for indexed
+/// documents (including explicit null), while documents missing all
+/// indexed fields are omitted and may repeat freely.
+pub fn Collection::create_sparse_unique_index(
+  self : Collection,
+  fields : Array[String],
+) -> String {
+  create_index_named(self, fields, "", true, true)
 }
 
 ///|
@@ -567,6 +618,9 @@ fn index_add(index : Index, document : Value, position : Int32) -> Unit {
   if index.multikey_overflow {
     return
   }
+  if index.sparse && doc_all_fields_missing(index, document) {
+    return
+  }
   let (tuples, overflow) = index_key_tuples(index, document)
   if overflow {
     index.multikey_overflow = true
@@ -587,6 +641,9 @@ fn build_index_entries(index : Index, docs : Array[Value]) -> Unit {
   index.multikey_overflow = false
   let entries : Array[IndexEntry] = []
   for i = 0; i < docs.length(); i = i + 1 {
+    if index.sparse && doc_all_fields_missing(index, docs[i]) {
+      continue
+    }
     let (tuples, overflow) = index_key_tuples(index, docs[i])
     if overflow {
       index.multikey_overflow = true
@@ -703,7 +760,30 @@ fn update_doc_indexes(
     }
   }
   for index in self.indexes {
-    if index.multikey_overflow {
+    let old_skipped = index.sparse && doc_all_fields_missing(index, old_doc)
+    let new_skipped = index.sparse && doc_all_fields_missing(index, new_doc)
+    if old_skipped && new_skipped {
+      continue
+    } else if old_skipped && !new_skipped {
+      if index.multikey_overflow {
+        build_index_entries(index, self.docs)
+      } else {
+        index_add(index, new_doc, position)
+      }
+    } else if !old_skipped && new_skipped {
+      if index.multikey_overflow {
+        build_index_entries(index, self.docs)
+      } else {
+        let (old_tuples, old_overflow) = index_key_tuples(index, old_doc)
+        if old_overflow {
+          build_index_entries(index, self.docs)
+        } else {
+          for tuple in old_tuples {
+            remove_doc_key(index.entries, tuple, position)
+          }
+        }
+      }
+    } else if index.multikey_overflow {
       build_index_entries(index, self.docs)
     } else {
       let (old_tuples, old_overflow) = index_key_tuples(index, old_doc)
@@ -775,6 +855,7 @@ fn docs_unique_valid(
         name: index.name,
         fields: index.fields,
         unique: true,
+        sparse: index.sparse,
         is_multikey: false,
         multikey_overflow: false,
         entries: [],
@@ -1088,6 +1169,32 @@ fn probe_index(index : Index, filter : Value) -> IndexProbe? {
   if equalities.length() == 0 && !has_in && lower_op == "" && upper_op == "" {
     None
   } else {
+    if index.sparse {
+      let mut excludes_missing = lower_op != "" || upper_op != ""
+      if !excludes_missing {
+        for eq in equalities {
+          if !(eq is Null) {
+            excludes_missing = true
+            break
+          }
+        }
+      }
+      if !excludes_missing && has_in {
+        let mut has_null = false
+        for v in in_values {
+          if v is Null {
+            has_null = true
+            break
+          }
+        }
+        if !has_null {
+          excludes_missing = true
+        }
+      }
+      if !excludes_missing {
+        return None
+      }
+    }
     Some({
       index,
       equalities,
@@ -1353,7 +1460,7 @@ pub fn Collection::create_unique_index(
   self : Collection,
   fields : Array[String],
 ) -> String {
-  create_index_named(self, fields, "", true)
+  create_index_named(self, fields, "", true, false)
 }
 
 ///|
@@ -1374,10 +1481,15 @@ fn seed_from_filter(seed : Value, filter : Value) -> Value {
           let chars = pair.0.to_array()
           if chars.length() == 0 || chars[0] != '$' {
             if !is_operator_doc(pair.1) {
-              cur = cur.set_path(pair.0, pair.1)
+              if !path_crosses_array(cur, pair.0) {
+                cur = cur.set_path(pair.0, pair.1)
+              }
             } else {
               match pair.1.get_field("$eq") {
-                Some(v) => cur = cur.set_path(pair.0, v)
+                Some(v) =>
+                  if !path_crosses_array(cur, pair.0) {
+                    cur = cur.set_path(pair.0, v)
+                  }
                 None => ()
               }
             }
@@ -1403,7 +1515,7 @@ pub fn Collection::upsert(
   for i = 0; i < self.docs.length(); i = i + 1 {
     if matches(self.docs[i], filter) {
       let old_doc = self.docs[i]
-      let candidate = apply_update(old_doc, update)
+      let candidate = apply_update_mode(old_doc, update, false)
       if self.unique_conflict(candidate, i) {
         return "conflict"
       }
@@ -1414,7 +1526,7 @@ pub fn Collection::upsert(
     }
   }
   let seed = seed_from_filter(Doc([]), filter)
-  let document = apply_update(seed, update)
+  let document = apply_update_mode(seed, update, true)
   match self.try_insert_one(document) {
     Some(_) => "inserted"
     None => "conflict"
@@ -1496,4 +1608,140 @@ pub fn Collection::aggregate_group(
     out.push(Doc(fields))
   }
   out
+}
+
+///|
+/// Return deduplicated values for a field path across matching documents,
+/// sorted in the cross-type total order. Array field values are flattened
+/// into their elements (MongoDB distinct semantics).
+pub fn Collection::distinct(
+  self : Collection,
+  field : String,
+  filter~ : Value = Doc([]),
+) -> Array[Value] {
+  let found = self.find(filter)
+  let collected : Array[Value] = []
+  for doc in found {
+    match doc.get_path(field) {
+      Some(Arr(items)) =>
+        for item in items {
+          collected.push(item)
+        }
+      Some(v) => collected.push(v)
+      None => ()
+    }
+  }
+  dedup_values(collected)
+}
+
+///|
+fn find_one_and_update_status(
+  self : Collection,
+  filter : Value,
+  update : Value,
+  return_new : Bool,
+  upsert : Bool,
+) -> (String, Value?) {
+  for i = 0; i < self.docs.length(); i = i + 1 {
+    if matches(self.docs[i], filter) {
+      let old_doc = self.docs[i]
+      let candidate = apply_update_mode(old_doc, update, false)
+      if self.unique_conflict(candidate, i) {
+        return ("conflict", None)
+      }
+      self.docs[i] = candidate
+      update_doc_indexes(self, i, old_doc, candidate)
+      bump_next_id(self, candidate)
+      return ("updated", Some(if return_new { candidate } else { old_doc }))
+    }
+  }
+  if upsert {
+    let seed = seed_from_filter(Doc([]), filter)
+    let document = apply_update_mode(seed, update, true)
+    match self.try_insert_one(document) {
+      Some(stored) => ("inserted", if return_new { Some(stored) } else { None })
+      None => ("conflict", None)
+    }
+  } else {
+    ("miss", None)
+  }
+}
+
+///|
+/// Atomically find and update the first matching document (or optionally
+/// insert when upsert=true). Returns the pre-update document by default,
+/// or the post-update/inserted document when return_new=true. Returns None
+/// on miss or unique/_id conflict.
+pub fn Collection::find_one_and_update(
+  self : Collection,
+  filter : Value,
+  update : Value,
+  return_new~ : Bool = false,
+  upsert~ : Bool = false,
+) -> Value? {
+  find_one_and_update_status(self, filter, update, return_new, upsert).1
+}
+
+///|
+/// Atomically find, remove, and return the first matching document, or
+/// None if no document matched.
+pub fn Collection::find_one_and_delete(
+  self : Collection,
+  filter : Value,
+) -> Value? {
+  for i = 0; i < self.docs.length(); i = i + 1 {
+    if matches(self.docs[i], filter) {
+      let removed = self.docs.remove(i)
+      rebuild_indexes(self)
+      return Some(removed)
+    }
+  }
+  None
+}
+
+///|
+priv struct CollectionRollback {
+  docs : Array[Value]
+  next_id : Int32
+  index_defs : Array[(String, Array[String], Bool, Bool)]
+}
+
+///|
+fn capture_collection_rollback(col : Collection) -> CollectionRollback {
+  let defs : Array[(String, Array[String], Bool, Bool)] = []
+  for idx in col.indexes {
+    defs.push((idx.name, idx.fields.copy(), idx.unique, idx.sparse))
+  }
+  { docs: col.docs.copy(), next_id: col.next_id, index_defs: defs, }
+}
+
+///|
+fn restore_collection_rollback(
+  col : Collection,
+  snap : CollectionRollback,
+) -> Unit {
+  col.docs = snap.docs
+  col.next_id = snap.next_id
+  rebuild_id_index(col)
+  col.indexes.clear()
+  for def in snap.index_defs {
+    let _ = create_index_named(col, def.1, def.0, def.2, def.3)
+  }
+}
+
+///|
+/// Execute a mutation callback inside an atomic transaction on this
+/// collection. Returning true commits; returning false rolls back all
+/// document, index, and next_id changes.
+pub fn Collection::transaction(
+  self : Collection,
+  body : (Collection) -> Bool,
+) -> Bool {
+  let snap = capture_collection_rollback(self)
+  if body(self) {
+    true
+  } else {
+    restore_collection_rollback(self, snap)
+    false
+  }
 }

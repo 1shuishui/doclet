@@ -2,16 +2,22 @@
 /// MQL query subset matching.
 ///
 /// Supported: implicit AND of field conditions, $and/$or/$nor,
-/// $eq/$ne/$gt/$gte/$lt/$lte/$in/$nin/$exists/$elemMatch, nested dotted
-/// paths, and array semantics (a condition on an array field
-/// matches if any element matches; equality against an array
-/// matches the whole array or any element).
+/// $eq/$ne/$gt/$gte/$lt/$lte/$in/$nin/$exists/$elemMatch/$size/$regex/
+/// $options/$type/$all/$not, nested dotted paths, and array semantics
+/// (a condition on an array field matches if any element matches;
+/// equality against an array matches the whole array or any element).
 
 ///|
 /// Does a document match a filter document?
 pub fn matches(document : Value, filter : Value) -> Bool {
   match filter {
     Doc(conditions) => {
+      if conditions.length() == 0 {
+        return true
+      }
+      if !(document is Doc(_)) {
+        return false
+      }
       let mut ok = true
       for pair in conditions {
         if !match_condition(document, pair.0, pair.1) {
@@ -117,7 +123,13 @@ fn is_value_operator_doc(condition : Value) -> Bool {
             k != "$in" &&
             k != "$nin" &&
             k != "$exists" &&
-            k != "$elemMatch" {
+            k != "$elemMatch" &&
+            k != "$size" &&
+            k != "$regex" &&
+            k != "$options" &&
+            k != "$type" &&
+            k != "$all" &&
+            k != "$not" {
             return false
           }
         }
@@ -132,9 +144,41 @@ fn match_condition_value(actual : Value?, condition : Value) -> Bool {
   if is_operator_doc(condition) {
     match condition {
       Doc(ops) => {
+        let has_regex = condition.get_field("$regex") is Some(_)
+        let regex_opts = match condition.get_field("$options") {
+          Some(Str(s)) => s
+          _ => ""
+        }
         let mut ok = true
         for pair in ops {
-          if !match_operator(actual, pair.0, pair.1) {
+          if pair.0 == "$regex" {
+            let hit = match (actual, pair.1) {
+              (Some(Str(s)), Str(pat)) =>
+                regex_match(s, pat, options=regex_opts)
+              (Some(Arr(items)), Str(pat)) => {
+                let mut found = false
+                for item in items {
+                  match item {
+                    Str(s) =>
+                      if regex_match(s, pat, options=regex_opts) {
+                        found = true
+                        break
+                      }
+                    _ => ()
+                  }
+                }
+                found
+              }
+              _ => false
+            }
+            if !hit {
+              ok = false
+            }
+          } else if pair.0 == "$options" {
+            if !has_regex || !(pair.1 is Str(_)) {
+              ok = false
+            }
+          } else if !match_operator(actual, pair.0, pair.1) {
             ok = false
           }
         }
@@ -145,6 +189,38 @@ fn match_condition_value(actual : Value?, condition : Value) -> Bool {
   } else {
     // implicit $eq
     match_operator(actual, "$eq", condition)
+  }
+}
+
+///|
+fn value_is_type(v : Value, t : String) -> Bool {
+  match (v, t) {
+    (Null, "null") => true
+    (Bool(_), "bool") | (Bool(_), "boolean") => true
+    (Int(_), "int") | (Int(_), "int32") => true
+    (Double(_), "double") => true
+    (Int(_), "number") | (Double(_), "number") => true
+    (Str(_), "string") => true
+    (Arr(_), "array") => true
+    (Doc(_), "object") | (Doc(_), "doc") => true
+    _ => false
+  }
+}
+
+///|
+fn value_matches_type_operand(v : Value, operand : Value) -> Bool {
+  match operand {
+    Str(t) => value_is_type(v, t)
+    Arr(ts) => {
+      for item in ts {
+        match item {
+          Str(t) => if value_is_type(v, t) { return true }
+          _ => ()
+        }
+      }
+      false
+    }
+    _ => false
   }
 }
 
@@ -213,8 +289,94 @@ fn match_operator(actual : Value?, op : String, operand : Value) -> Bool {
       }
       _ => false
     }
+  } else if op == "$size" {
+    match (actual, operand) {
+      (Some(Arr(items)), Int(n)) => items.length() == n
+      (Some(Arr(items)), Double(d)) =>
+        !d.is_nan() && !d.is_inf() && items.length().to_double() == d
+      _ => false
+    }
+  } else if op == "$type" {
+    match actual {
+      None => false
+      Some(Arr(items)) => {
+        if value_matches_type_operand(Arr(items), operand) {
+          return true
+        }
+        for item in items {
+          if value_matches_type_operand(item, operand) {
+            return true
+          }
+        }
+        false
+      }
+      Some(v) => value_matches_type_operand(v, operand)
+    }
+  } else if op == "$all" {
+    match (actual, operand) {
+      (Some(_), Arr(reqs)) => {
+        if reqs.length() == 0 {
+          return false
+        }
+        for req in reqs {
+          let hit = match req {
+            Doc(fs) =>
+              if fs.length() == 1 && fs[0].0 == "$elemMatch" {
+                match_operator(actual, "$elemMatch", fs[0].1)
+              } else {
+                eq_match(actual, req)
+              }
+            _ => eq_match(actual, req)
+          }
+          if !hit {
+            return false
+          }
+        }
+        true
+      }
+      _ => false
+    }
+  } else if op == "$not" {
+    if is_valid_not_operand(operand) {
+      !match_condition_value(actual, operand)
+    } else {
+      false
+    }
   } else {
     false
+  }
+}
+
+///|
+fn is_valid_not_operand(operand : Value) -> Bool {
+  if !is_value_operator_doc(operand) {
+    return false
+  }
+  match operand {
+    Doc(pairs) => {
+      let mut has_regex = false
+      let mut has_options = false
+      for pair in pairs {
+        if pair.0 == "$regex" {
+          has_regex = true
+          match pair.1 {
+            Str(pat) => if compile_regex(pat, false) is None { return false }
+            _ => return false
+          }
+        } else if pair.0 == "$options" {
+          has_options = true
+          match pair.1 {
+            Str(opts) => if !valid_regex_options(opts) { return false }
+            _ => return false
+          }
+        }
+      }
+      if has_options && !has_regex {
+        return false
+      }
+      true
+    }
+    _ => false
   }
 }
 
